@@ -1,24 +1,19 @@
-import logo from './logo.svg';
-import './App.css';
+import { BrowserRouter as Router, Routes, Route } from "react-router-dom";
+import Intro from "./pages/Intro";
+import Predict from "./pages/Predict";
+import Metrics from "./pages/Metrics";
+import Performance from "./pages/Performance";
 
 function App() {
   return (
-    <div className="App">
-      <header className="App-header">
-        <img src={logo} className="App-logo" alt="logo" />
-        <p>
-          Edit <code>src/App.js</code> and save to reload.
-        </p>
-        <a
-          className="App-link"
-          href="https://reactjs.org"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          Learn React
-        </a>
-      </header>
-    </div>
+    <Router>
+      <Routes>
+        <Route path="/" element={<Intro />} />
+        <Route path="/predict" element={<Predict />} />
+        <Route path="/metrics" element={<Metrics />} />
+        <Route path="/performance" element={<Performance />} />
+      </Routes>
+    </Router>
   );
 }
 
