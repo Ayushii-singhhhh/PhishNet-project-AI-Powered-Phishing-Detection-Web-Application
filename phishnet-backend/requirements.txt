@@ -6,6 +6,8 @@ urllib3==2.8.0
 beautifulsoup4==4.15.0
 lxml==6.2.1
 tldextract==5.4.0
-scikit-learn==1.8.0
-numpy==2.4.4
-joblib==1.5.3
+scikit-learn==1.10.0
+numpy==2.5.5
+joblib==1.6.0
+scipy==1.18.1
+threadpoolctl==3.8.0
