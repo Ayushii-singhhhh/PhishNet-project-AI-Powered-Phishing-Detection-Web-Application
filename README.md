@@ -1,4 +1,8 @@
-# PhishNet
+# PhishNet: free phishing link checker
+
+**Live demo:** https://phishnet-jbfz.onrender.com
+
+Paste any URL to see its risk score, where it really goes, and why it looks safe or suspicious.
 
 PhishNet is a public phishing-link inspection web app. Paste any URL to inspect its domain anatomy, DNS/RDAP registration age, TLS certificate, and HTML structure without executing untrusted JavaScript, then combine those signals with a three-model machine-learning ensemble to produce a probabilistic risk score (0–100) and plain-English findings.
 
