@@ -1,0 +1,35 @@
+{
+  "samples_total": 5721,
+  "samples_train": 4576,
+  "samples_test": 1145,
+  "models": {
+    "Random Forest": {
+      "accuracy": 0.924,
+      "precision": 0.9118,
+      "recall": 0.9332,
+      "f1": 0.9224,
+      "auc": 0.975
+    },
+    "SVM": {
+      "accuracy": 0.9328,
+      "precision": 0.9221,
+      "recall": 0.9404,
+      "f1": 0.9312,
+      "auc": 0.9812
+    },
+    "ANN": {
+      "accuracy": 0.9266,
+      "precision": 0.9152,
+      "recall": 0.935,
+      "f1": 0.925,
+      "auc": 0.9803
+    },
+    "Ensemble (average)": {
+      "accuracy": 0.9293,
+      "precision": 0.9201,
+      "recall": 0.935,
+      "f1": 0.9275,
+      "auc": 0.9819
+    }
+  }
+}

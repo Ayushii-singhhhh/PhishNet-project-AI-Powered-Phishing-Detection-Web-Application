@@ -1,0 +1,112 @@
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+
+import { scanUrl } from "../api.js";
+import Anatomy from "./Anatomy.jsx";
+
+const EXAMPLES = [
+  { label: "A real address", url: "https://www.paypal.com/signin" },
+  {
+    label: "A look-alike",
+    url: "https://paypal.com.account-verify.top/login",
+  },
+  {
+    label: "A bank scam style",
+    url: "http://sbi-kyc-update.xyz/netbanking",
+  },
+];
+
+export default function ScanBox({ compact = false, initial = "" }) {
+  const [url, setUrl] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const navigate = useNavigate();
+
+  async function runScan(target) {
+    const trimmed = (target || "").trim();
+    if (!trimmed) {
+      setError("Please paste a website address to check.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const report = await scanUrl(trimmed);
+      navigate(`/r/${report.id}`, { state: { report } });
+    } catch (err) {
+      setError(err.message || "Could not scan that link.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleSubmit(e) {
+    e.preventDefault();
+    runScan(url);
+  }
+
+  function handleChipClick(exampleUrl) {
+    setUrl(exampleUrl);
+    runScan(exampleUrl);
+  }
+
+  return (
+    <div className={compact ? "scan-box compact" : "scan-box"}>
+      <form className="scan-form" onSubmit={handleSubmit} noValidate>
+        <label htmlFor="scan-url-input" className="sr">
+          Website address to check
+        </label>
+        <input
+          id="scan-url-input"
+          className="url-input"
+          type="text"
+          inputMode="url"
+          autoCapitalize="none"
+          spellCheck={false}
+          autoComplete="off"
+          placeholder="Paste a link, for example https://example.com/login"
+          value={url}
+          onChange={(e) => {
+            setUrl(e.target.value);
+            if (error) setError("");
+          }}
+          disabled={busy}
+        />
+        <button type="submit" className="btn btn-primary" disabled={busy}>
+          {busy ? "Checking..." : "Check link"}
+        </button>
+      </form>
+
+      {url.trim() && <Anatomy value={url} />}
+
+      {busy && (
+        <p className="muted" style={{ marginTop: "12px", marginBottom: 0 }}>
+          Reading the address, the domain&apos;s age, the certificate and the
+          page. This takes up to 10 seconds.
+        </p>
+      )}
+
+      {error && (
+        <div className="error-banner" role="alert">
+          {error}
+        </div>
+      )}
+
+      {!url.trim() && !busy && (
+        <div className="chips">
+          <span className="chips-label">Try an example:</span>
+          {EXAMPLES.map((ex) => (
+            <button
+              key={ex.url}
+              type="button"
+              className="chip"
+              onClick={() => handleChipClick(ex.url)}
+            >
+              {ex.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

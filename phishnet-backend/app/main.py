@@ -1,0 +1,336 @@
+"""FastAPI application for PhishNet URL scanning, bulk analysis, and SPA serving."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import re
+import threading
+import time
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from app import db, scanner
+
+_CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+_REPORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+_BASE_DIR = Path(__file__).resolve().parent.parent
+_METRICS_PATH = _BASE_DIR / "models" / "metrics.json"
+_DEFAULT_STATIC_DIR = _BASE_DIR.parent / "dist"
+
+_rate_lock = threading.Lock()
+_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _api_keys() -> set[str]:
+    raw = os.environ.get("PHISHNET_API_KEYS", "")
+    return {k.strip() for k in raw.split(",") if k.strip()}
+
+
+def _trust_proxy() -> bool:
+    return os.environ.get("TRUST_PROXY", "1") == "1"
+
+
+def _free_scans_per_minute() -> int:
+    try:
+        return max(1, int(os.environ.get("FREE_SCANS_PER_MINUTE", "8")))
+    except ValueError:
+        return 8
+
+
+def _bulk_max_urls() -> int:
+    try:
+        return max(1, int(os.environ.get("BULK_MAX_URLS", "50")))
+    except ValueError:
+        return 50
+
+
+def _cors_origins() -> list[str]:
+    raw = os.environ.get("CORS_ORIGINS", "http://localhost:3000")
+    origins = [o.strip() for o in raw.split(",") if o.strip()]
+    for dev_origin in ("http://localhost:3000", "http://localhost:5173"):
+        if dev_origin not in origins:
+            origins.append(dev_origin)
+    return origins
+
+
+def _static_dir() -> Path:
+    raw = os.environ.get("STATIC_DIR", "").strip()
+    return Path(raw) if raw else _DEFAULT_STATIC_DIR
+
+
+def _site_url(request: Request) -> str:
+    env_url = os.environ.get("SITE_URL", "").strip().rstrip("/")
+    if env_url:
+        return env_url
+    return str(request.base_url).rstrip("/")
+
+
+def _client_ip(request: Request) -> str:
+    if _trust_proxy():
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            return xff.split(",", 1)[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _check_rate_limit(ip: str) -> None:
+    limit = _free_scans_per_minute()
+    now = time.monotonic()
+    cutoff = now - 60.0
+    with _rate_lock:
+        bucket = _rate_buckets[ip]
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Rate limit exceeded ({limit} scans per minute). Please wait a moment and try again.",
+            )
+        bucket.append(now)
+
+
+def _require_api_key(x_api_key: str | None) -> None:
+    keys = _api_keys()
+    if not keys:
+        raise HTTPException(
+            status_code=503,
+            detail="Pro bulk scanning is not configured on this server.",
+        )
+    if not x_api_key or x_api_key.strip() not in keys:
+        raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+
+
+def _valid_client_id(raw: str | None) -> str:
+    if raw and _CLIENT_ID_RE.match(raw):
+        return raw
+    return ""
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    db.init()
+    scanner._get_ensemble()
+    yield
+
+
+app = FastAPI(
+    title="PhishNet API",
+    docs_url="/api/docs",
+    openapi_url="/api/openapi.json",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins(),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class ScanRequest(BaseModel):
+    url: str
+
+
+class BulkScanRequest(BaseModel):
+    urls: list[str]
+
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/api/scan")
+def scan_url(
+    payload: ScanRequest,
+    request: Request,
+    x_client_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _check_rate_limit(_client_ip(request))
+    try:
+        report = scanner.scan(payload.url)
+    except scanner.InvalidUrl as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    db.save(report, _valid_client_id(x_client_id))
+    return report
+
+
+@app.get("/api/report/{scan_id}")
+def get_report(scan_id: str) -> dict[str, Any]:
+    if not _REPORT_ID_RE.match(scan_id):
+        raise HTTPException(status_code=404, detail="Report not found.")
+    report = db.get(scan_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found.")
+    return report
+
+
+@app.get("/api/history")
+def get_history(x_client_id: str | None = Header(default=None)) -> dict[str, Any]:
+    cid = _valid_client_id(x_client_id)
+    if not cid:
+        return {"items": []}
+    return {"items": db.history(cid)}
+
+
+@app.delete("/api/history")
+def delete_history(x_client_id: str | None = Header(default=None)) -> dict[str, int]:
+    cid = _valid_client_id(x_client_id)
+    if not cid:
+        return {"deleted": 0}
+    return {"deleted": db.clear(cid)}
+
+
+def _scan_one_for_bulk(raw_url: str) -> dict[str, Any]:
+    try:
+        report = scanner.scan(raw_url)
+        db.save(report, "")
+        return report
+    except Exception as exc:
+        return {"url": raw_url, "error": str(exc)}
+
+
+@app.post("/api/bulk")
+def bulk_scan(
+    payload: BulkScanRequest,
+    x_api_key: str | None = Header(default=None),
+    format: str | None = Query(default=None),
+):
+    _require_api_key(x_api_key)
+    max_urls = _bulk_max_urls()
+    if len(payload.urls) > max_urls:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Too many URLs (maximum {max_urls} per request).",
+        )
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(_scan_one_for_bulk, payload.urls))
+
+    if (format or "").lower() == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "url",
+                "verdict",
+                "risk_score",
+                "domain",
+                "domain_age_days",
+                "https",
+                "main_reasons",
+                "report_id",
+                "error",
+            ]
+        )
+        for item in results:
+            if "error" in item:
+                writer.writerow([item.get("url", ""), "", "", "", "", "", "", "", item["error"]])
+            else:
+                tech = item.get("technical", {})
+                reasons = "; ".join(
+                    s["title"]
+                    for s in item.get("signals", [])
+                    if s.get("level") in ("bad", "warn")
+                )[:300]
+                writer.writerow(
+                    [
+                        item.get("url", ""),
+                        item.get("verdict", {}).get("label", ""),
+                        item.get("risk", ""),
+                        item.get("domain", ""),
+                        tech.get("domain_age_days", ""),
+                        tech.get("https", ""),
+                        reasons,
+                        item.get("id", ""),
+                        "",
+                    ]
+                )
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="phishnet-bulk.csv"'},
+        )
+
+    return {"results": results}
+
+
+@app.get("/api/pro/check")
+def check_pro_key(x_api_key: str | None = Header(default=None)) -> dict[str, bool]:
+    _require_api_key(x_api_key)
+    return {"ok": True}
+
+
+@app.get("/api/model-info")
+def model_info() -> dict[str, Any]:
+    if not _METRICS_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Model metrics not found.")
+    return json.loads(_METRICS_PATH.read_text(encoding="utf-8"))
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+def robots_txt(request: Request) -> str:
+    site = _site_url(request)
+    return (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /api/\n"
+        "Disallow: /r/\n"
+        f"Sitemap: {site}/sitemap.xml\n"
+    )
+
+
+@app.get("/sitemap.xml")
+def sitemap_xml(request: Request) -> Response:
+    site = _site_url(request)
+    urls = [f"{site}/", f"{site}/about", f"{site}/bulk"]
+    entries = "".join(f"<url><loc>{u}</loc></url>" for u in urls)
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        f"{entries}"
+        "</urlset>"
+    )
+    return Response(content=xml, media_type="application/xml")
+
+
+_static_root = _static_dir()
+if _static_root.is_dir():
+    _assets_dir = _static_root / "assets"
+    if _assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(_assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def spa_catch_all(full_path: str, request: Request):
+        if full_path == "api" or full_path.startswith("api/"):
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+
+        resolved_root = _static_root.resolve()
+        if full_path:
+            candidate = (_static_root / full_path).resolve()
+            if resolved_root in candidate.parents and candidate.is_file():
+                return FileResponse(str(candidate))
+
+        index_file = _static_root / "index.html"
+        if index_file.is_file():
+            html = index_file.read_text(encoding="utf-8").replace(
+                "__SITE_URL__", _site_url(request)
+            )
+            return HTMLResponse(content=html)
+        return JSONResponse({"detail": "Not found"}, status_code=404)
