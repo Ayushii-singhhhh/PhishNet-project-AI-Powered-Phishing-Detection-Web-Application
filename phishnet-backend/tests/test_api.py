@@ -8,15 +8,17 @@ import io
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main, scanner
+from app import db, main, scanner
 
 
 @pytest.fixture
 def client(web, monkeypatch: pytest.MonkeyPatch, tmp_path):
-    for name in ("RENDER", "CLIENT_IP_HEADER", "SITE_URL"):
+    for name in ("RENDER", "CLIENT_IP_HEADER", "SITE_URL", "DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PHISHNET_DB", str(tmp_path / "test.db"))
     monkeypatch.setenv("PHISHNET_API_KEYS", "secret")
+    monkeypatch.setattr(db, "_retry_at", 0.0)
+    monkeypatch.setattr(db, "_working", True)
     main._rate_buckets.clear()
     with TestClient(main.app) as test_client:
         yield test_client
@@ -94,9 +96,25 @@ def test_bulk_needs_a_key(client) -> None:
 def test_report_and_history_round_trip(client) -> None:
     mine = {"X-Client-Id": "a" * 20}
     report = client.post("/api/scan", json={"url": "https://example.com/?t=1"}, headers=mine).json()
+    assert report.pop("saved") is True
     assert client.get(f"/api/report/{report['id']}").json() == report
     assert [i["id"] for i in client.get("/api/history", headers=mine).json()["items"]] == [report["id"]]
     assert client.get("/api/history", headers={"X-Client-Id": "b" * 20}).json() == {"items": []}
+
+
+def test_scans_still_work_when_nothing_can_be_saved(client, monkeypatch) -> None:
+    mine = {"X-Client-Id": "a" * 20}
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:hunter2@127.0.0.1:1/none")
+    scan = client.post("/api/scan", json={"url": "https://example.com"}, headers=mine)
+    assert scan.status_code == 200 and scan.json()["saved"] is False
+    assert client.get("/api/health").json() == {"status": "ok", "saving": "failing"}
+    for response in (
+        client.get(f"/api/report/{scan.json()['id']}"),
+        client.get("/api/history", headers=mine),
+        client.delete("/api/history", headers=mine),
+    ):
+        assert response.status_code == 503 and "hunter2" not in response.text
+        assert response.headers["X-Frame-Options"] == "DENY"
 
 
 def test_model_metrics_describe_phishing(client) -> None:

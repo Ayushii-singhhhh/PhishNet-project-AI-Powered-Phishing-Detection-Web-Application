@@ -63,8 +63,8 @@ export default function History() {
         <div>
           <h1 style={{ marginBottom: "4px" }}>Recent scans</h1>
           <p className="muted" style={{ margin: 0 }}>
-            Saved under your anonymous browser ID. Query parameters are never
-            stored.
+            Saved under your anonymous browser ID and deleted after 90 days.
+            Query parameters are never stored.
           </p>
         </div>
         {items.length > 0 && (
@@ -87,7 +87,7 @@ export default function History() {
 
       {loading ? (
         <p className="muted">Loading history...</p>
-      ) : items.length === 0 ? (
+      ) : error && items.length === 0 ? null : items.length === 0 ? (
         <div style={{ paddingBlock: "16px" }}>
           <p className="muted" style={{ marginBottom: "14px" }}>
             No scans recorded yet for this browser.

@@ -197,6 +197,14 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
+@app.exception_handler(db.Unavailable)
+def saved_scans_unavailable(_request: Request, _exc: db.Unavailable) -> JSONResponse:
+    return JSONResponse(
+        {"detail": "Saved scans can't be reached right now. Please try again in a minute."},
+        status_code=503,
+    )
+
+
 class ScanRequest(BaseModel):
     url: str
 
@@ -207,7 +215,7 @@ class BulkScanRequest(BaseModel):
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {"status": "ok", "saving": db.status()}
 
 
 @app.post("/api/scan")
@@ -222,8 +230,8 @@ def scan_url(
     except scanner.InvalidUrl as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    db.save(report, _valid_client_id(x_client_id))
-    return report
+    saved = db.save(report, _valid_client_id(x_client_id))
+    return {**report, "saved": saved}
 
 
 @app.get("/api/report/{scan_id}")
@@ -255,8 +263,7 @@ def delete_history(x_client_id: str | None = Header(default=None)) -> dict[str, 
 def _scan_one_for_bulk(raw_url: str) -> dict[str, Any]:
     try:
         report = scanner.scan(raw_url)
-        db.save(report, "")
-        return report
+        return {**report, "saved": db.save(report, "")}
     except scanner.InvalidUrl as exc:
         return {"url": raw_url, "error": str(exc)}
     except Exception:
@@ -318,7 +325,7 @@ def bulk_scan(
                         tech.get("domain_age_days", ""),
                         tech.get("https", ""),
                         _csv_safe(reasons),
-                        _csv_safe(item.get("id", "")),
+                        _csv_safe(item["id"]) if item["saved"] else "",
                         "",
                     ]
                 )

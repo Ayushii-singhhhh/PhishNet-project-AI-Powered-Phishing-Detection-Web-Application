@@ -50,6 +50,17 @@ pytest            # fast tests, no internet needed
 pytest -m live    # scans about 40 real sites; all must score under 30
 ```
 
+Set `TEST_DATABASE_URL` to a throwaway Postgres on your own machine to run the storage tests against it too. They empty the `scans` table.
+
+### 4. Saving scans in Postgres (optional)
+
+Without this, scans are saved in a local SQLite file. To use Postgres, put `DATABASE_URL=...` in `phishnet-backend/.env` (ignored by git), then:
+
+```bash
+pip install -r requirements-dev.txt
+uvicorn app.main:app --port 8000 --env-file .env
+```
+
 ---
 
 ## Environment Variables
@@ -63,6 +74,10 @@ pytest -m live    # scans about 40 real sites; all must score under 30
 | `BULK_MAX_URLS` | `50` | Maximum number of URLs allowed in a single `POST /api/bulk` request. |
 | `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed CORS origins (`http://localhost:5173` is also included). |
 | `PHISHNET_FEEDS` | `"1"` | Set to `"0"` to turn off the scam-list downloads. |
+| `DATABASE_URL` | *(empty)* | Postgres address for saved scans, for example from [Neon](https://neon.com). Contains a password: never commit it. |
+| `PHISHNET_DB` | `phishnet-backend/data/phishnet.db` | SQLite file used when `DATABASE_URL` is empty. |
+| `KEEP_SCANS_DAYS` | `90` | Saved scans are deleted after this many days. The website text says 90. |
+| `MAX_SAVED_SCANS` | `100000` | Above this, the oldest scans are deleted first, to stay within free storage. |
 | `STATIC_DIR` | `../../dist` (relative to `app/main.py`) | Directory containing the built React SPA (`index.html` and `assets/`). |
 
 *(For local testing against `127.0.0.1` targets, `PHISHNET_ALLOW_PRIVATE=1` disables the SSRF private-IP and port restrictions; keep it unset in production.)*
@@ -102,7 +117,7 @@ The model file is stored with `skops` instead of pickle, and the app refuses to 
 
 - **New scams**: A scam that is not on a list yet, copies a brand PhishNet does not know and sits on an older domain can still look safe.
 - **New legitimate sites**: Newly registered domains or newly issued TLS certificates may score as `Suspicious` because attackers frequently use fresh infrastructure.
-- **Ephemeral SQLite on free hosting**: By default, scan history and `/r/:id` reports are stored in `phishnet-backend/data/phishnet.db`. On free hosting tiers with ephemeral filesystems, stored reports reset on redeploy or container restart.
+- **Saved scans on free hosting**: Without `DATABASE_URL`, history and `/r/:id` reports are lost whenever a free host restarts. If the database is unreachable or its free monthly hours run out, scanning still works but new results are not saved; `/api/health` then shows `"saving": "failing"`.
 
 ---
 
@@ -113,7 +128,8 @@ The model file is stored with `skops` instead of pickle, and the app refuses to 
    - **Environment**: Python 3 (`3.12` recommended; or match `phishnet-backend/runtime.txt`)
    - **Build Command**: `pip install -r phishnet-backend/requirements.txt`
    - **Start Command**: `cd phishnet-backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-3. Set `SITE_URL` to your public `https://...` URL and optionally configure `PHISHNET_API_KEYS` for Pro bulk scans.
+3. To keep history and report links through restarts, create a free Postgres project on [Neon](https://neon.com) in the region closest to your Render service, and add its **pooled** connection string as the `DATABASE_URL` environment variable. The table is created on first start.
+4. Set `SITE_URL` to your public `https://...` URL and optionally configure `PHISHNET_API_KEYS` for Pro bulk scans.
 
 ---
 

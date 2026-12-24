@@ -86,7 +86,9 @@ async function call(path, options = {}) {
     } catch {
       // Keep status-based fallback message.
     }
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
   }
 
   if (blob) {

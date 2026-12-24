@@ -166,9 +166,11 @@ export default function ReportView({ report }) {
         <RiskBar risk={report.risk} />
 
         <div className="report-actions" style={{ marginTop: "20px" }}>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={handleCopy}>
-            {copied ? "Link copied" : "Copy report link"}
-          </button>
+          {report.saved !== false && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={handleCopy}>
+              {copied ? "Link copied" : "Copy report link"}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -190,6 +192,13 @@ export default function ReportView({ report }) {
             </Link>
           )}
         </div>
+
+        {report.saved === false && (
+          <p className="muted" style={{ margin: "12px 0 0", fontSize: "0.9rem" }}>
+            This result could not be saved, so it has no link to share and won&apos;t
+            appear in your history.
+          </p>
+        )}
       </section>
 
       <section className="panel">

@@ -174,7 +174,8 @@ export default function About() {
               Reports are saved so shareable <span className="mono">/r/id</span>{" "}
               links and your browser history work. URL query values are replaced
               with <span className="mono">?...</span> before storage, and history
-              is keyed only to a random anonymous browser ID.
+              is keyed only to a random anonymous browser ID. Reports are
+              deleted after 90 days, or sooner if you clear your history.
             </p>
           </details>
         </div>

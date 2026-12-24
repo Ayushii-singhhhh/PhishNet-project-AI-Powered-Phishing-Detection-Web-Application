@@ -14,7 +14,7 @@ export default function Report() {
 
   const [report, setReport] = useState(hasMatchingState ? stateReport : null);
   const [loading, setLoading] = useState(!hasMatchingState);
-  const [notFound, setNotFound] = useState(false);
+  const [error, setError] = useState(null);
 
   useTitle(
     report
@@ -26,13 +26,13 @@ export default function Report() {
     if (hasMatchingState) {
       setReport(stateReport);
       setLoading(false);
-      setNotFound(false);
+      setError(null);
       return;
     }
 
     let cancelled = false;
     setLoading(true);
-    setNotFound(false);
+    setError(null);
 
     getReport(id)
       .then((data) => {
@@ -41,10 +41,10 @@ export default function Report() {
           setLoading(false);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
           setReport(null);
-          setNotFound(true);
+          setError(err);
           setLoading(false);
         }
       });
@@ -64,12 +64,29 @@ export default function Report() {
     );
   }
 
-  if (notFound || !report) {
+  if (error && error.status !== 404) {
+    return (
+      <section className="panel">
+        <h1>Could not open this report</h1>
+        <p className="muted">{error.message}</p>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => window.location.reload()}
+        >
+          Try again
+        </button>
+      </section>
+    );
+  }
+
+  if (!report) {
     return (
       <section className="panel">
         <h1>Report not found</h1>
         <p className="muted">
-          That scan report ID does not exist or may have been removed.
+          This report does not exist or has been deleted. Reports are kept for
+          90 days, or until the person who made them clears their history.
         </p>
         <Link to="/" className="btn btn-primary">
           Check a link
