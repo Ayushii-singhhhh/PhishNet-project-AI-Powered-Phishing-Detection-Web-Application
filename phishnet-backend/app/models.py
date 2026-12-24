@@ -23,6 +23,7 @@ class Ensemble:
         self.scaler = joblib.load(base / "scaler.pkl")
         self.pca = joblib.load(base / "pca.pkl")
         self.rf_model = joblib.load(base / "rf_model.pkl")
+        self.rf_model.n_jobs = 1  # starting threads costs more than scoring one row
         self.svm_model = joblib.load(base / "svm_model.pkl")
 
         with np.load(base / "ann_weights.npz") as weights:

@@ -53,13 +53,17 @@ def load_deduplicated_dataset(csv_path: Path) -> tuple[np.ndarray, np.ndarray]:
 
 
 def compute_metrics(y_true: np.ndarray, probs: np.ndarray) -> dict[str, float]:
-    """Compute rounded classification metrics from positive-class probabilities."""
+    """Compute rounded metrics with phishing (class 0) as the positive class.
+
+    probs holds P(class 1 = legitimate), so precision answers "of the links called phishing,
+    how many were?" and recall answers "of the phishing links, how many were caught?".
+    """
     preds = (probs >= 0.5).astype(int)
     return {
         "accuracy": round(float(accuracy_score(y_true, preds)), 4),
-        "precision": round(float(precision_score(y_true, preds)), 4),
-        "recall": round(float(recall_score(y_true, preds)), 4),
-        "f1": round(float(f1_score(y_true, preds)), 4),
+        "precision": round(float(precision_score(y_true, preds, pos_label=0)), 4),
+        "recall": round(float(recall_score(y_true, preds, pos_label=0)), 4),
+        "f1": round(float(f1_score(y_true, preds, pos_label=0)), 4),
         "auc": round(float(roc_auc_score(y_true, probs)), 4),
     }
 
@@ -104,6 +108,7 @@ def main() -> None:
     ensemble_probs = (rf_probs + svm_probs + ann_probs) / 3.0
 
     metrics_payload = {
+        "positive_class": "phishing",
         "samples_total": int(len(X)),
         "samples_train": int(len(X_train)),
         "samples_test": int(len(X_test)),

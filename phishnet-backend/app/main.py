@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
 import json
+import logging
 import os
 import re
 import threading
@@ -30,6 +32,25 @@ _BASE_DIR = Path(__file__).resolve().parent.parent
 _METRICS_PATH = _BASE_DIR / "models" / "metrics.json"
 _DEFAULT_STATIC_DIR = _BASE_DIR.parent / "dist"
 
+_log = logging.getLogger("phishnet")
+
+_SECURITY_HEADERS = {
+    "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; "
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+
+_RATE_WINDOW_SECONDS = 60.0
+_RATE_SWEEP_SIZE = 1000
+
 _rate_lock = threading.Lock()
 _rate_buckets: dict[str, deque[float]] = defaultdict(deque)
 
@@ -39,8 +60,16 @@ def _api_keys() -> set[str]:
     return {k.strip() for k in raw.split(",") if k.strip()}
 
 
-def _trust_proxy() -> bool:
-    return os.environ.get("TRUST_PROXY", "1") == "1"
+def _client_ip_header() -> str:
+    """Name of the header the hosting platform sets to the caller's real IP.
+
+    X-Forwarded-For is never used: callers can put anything in it. Render sets RENDER=true
+    and sits behind Cloudflare, which overwrites True-Client-IP on every request.
+    """
+    configured = os.environ.get("CLIENT_IP_HEADER")
+    if configured is not None:
+        return configured.strip()
+    return "true-client-ip" if os.environ.get("RENDER") else ""
 
 
 def _free_scans_per_minute() -> int:
@@ -79,18 +108,28 @@ def _site_url(request: Request) -> str:
 
 
 def _client_ip(request: Request) -> str:
-    if _trust_proxy():
-        xff = request.headers.get("x-forwarded-for", "")
-        if xff:
-            return xff.split(",", 1)[0].strip()
-    return request.client.host if request.client else "unknown"
+    """Return the caller's rate-limit identity: an IPv4 address or an IPv6 /64 network."""
+    raw = request.client.host if request.client else "unknown"
+    header = _client_ip_header()
+    if header:
+        raw = request.headers.get(header, "").strip() or raw
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return request.client.host if request.client else "unknown"
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is None:
+        return str(ipaddress.ip_network((addr, 64), strict=False))
+    return str(addr)
 
 
 def _check_rate_limit(ip: str) -> None:
     limit = _free_scans_per_minute()
     now = time.monotonic()
-    cutoff = now - 60.0
+    cutoff = now - _RATE_WINDOW_SECONDS
     with _rate_lock:
+        if len(_rate_buckets) >= _RATE_SWEEP_SIZE:
+            for key in [k for k, b in _rate_buckets.items() if not b or b[-1] < cutoff]:
+                del _rate_buckets[key]
         bucket = _rate_buckets[ip]
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
@@ -111,6 +150,13 @@ def _require_api_key(x_api_key: str | None) -> None:
         )
     if not x_api_key or x_api_key.strip() not in keys:
         raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+
+
+def _csv_safe(value: Any) -> Any:
+    """Stop spreadsheets running a cell as a formula: a scanned URL is untrusted text."""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return f"'{value}"
+    return value
 
 
 def _valid_client_id(raw: str | None) -> str:
@@ -136,10 +182,19 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.update(_SECURITY_HEADERS)
+    if request.url.path != "/api/docs":  # Swagger UI loads its scripts from a CDN
+        response.headers["Content-Security-Policy"] = _CONTENT_SECURITY_POLICY
+    return response
 
 
 class ScanRequest(BaseModel):
@@ -202,8 +257,11 @@ def _scan_one_for_bulk(raw_url: str) -> dict[str, Any]:
         report = scanner.scan(raw_url)
         db.save(report, "")
         return report
-    except Exception as exc:
+    except scanner.InvalidUrl as exc:
         return {"url": raw_url, "error": str(exc)}
+    except Exception:
+        _log.exception("bulk scan item failed")
+        return {"url": raw_url, "error": "This link could not be checked."}
 
 
 @app.post("/api/bulk")
@@ -241,7 +299,9 @@ def bulk_scan(
         )
         for item in results:
             if "error" in item:
-                writer.writerow([item.get("url", ""), "", "", "", "", "", "", "", item["error"]])
+                writer.writerow(
+                    [_csv_safe(item.get("url", "")), "", "", "", "", "", "", "", item["error"]]
+                )
             else:
                 tech = item.get("technical", {})
                 reasons = "; ".join(
@@ -251,14 +311,14 @@ def bulk_scan(
                 )[:300]
                 writer.writerow(
                     [
-                        item.get("url", ""),
+                        _csv_safe(item.get("url", "")),
                         item.get("verdict", {}).get("label", ""),
                         item.get("risk", ""),
-                        item.get("domain", ""),
+                        _csv_safe(item.get("domain", "")),
                         tech.get("domain_age_days", ""),
                         tech.get("https", ""),
-                        reasons,
-                        item.get("id", ""),
+                        _csv_safe(reasons),
+                        _csv_safe(item.get("id", "")),
                         "",
                     ]
                 )

@@ -101,7 +101,11 @@ def lookup(domain: str) -> dict[str, bool | int | None]:
             headers={"Accept": "application/rdap+json", "User-Agent": USER_AGENT},
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
-        if resp.status_code == 404:
+        if resp.status_code == 404 and base == FALLBACK_RDAP_BASE:
+            # Registries such as .io and .me publish no RDAP service, so rdap.org answers
+            # 404 for every domain there. That says nothing about this one.
+            result = _unknown_result()
+        elif resp.status_code == 404:
             result = {"found": False, "age_days": None, "expires_in_days": None}
         elif resp.status_code == 200:
             payload = resp.json()

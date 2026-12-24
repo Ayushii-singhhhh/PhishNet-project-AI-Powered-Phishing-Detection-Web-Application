@@ -91,7 +91,9 @@ HAS_ZERO: set[str] = {
     "LinksPointingToPage",
 }
 
-_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=())
+# The suffix list bundled with tldextract 5.4.0 predates India's bank.in and fin.in, so
+# without these every Indian bank would share the single domain "bank.in".
+_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=(), extra_suffixes=("bank.in", "fin.in"))
 _HEX_IP_RE = re.compile(r"^(0x[0-9a-f]+)(\.0x[0-9a-f]+)*$", re.IGNORECASE)
 _DEC_IP_RE = re.compile(r"^\d{8,10}$")
 _PASSWORD_RE = re.compile(r'type\s*=\s*["\']?password\b', re.IGNORECASE)
@@ -232,6 +234,8 @@ def extract(
         evidence["HTTPS"] = _ev(0, True, "TLS unverified")
     elif not dns_ok:
         evidence["HTTPS"] = _ev(0, False, "site unreachable")
+    elif tls.get("error") == "port-not-checked":
+        evidence["HTTPS"] = _ev(0, False, "port not checked")
     else:
         evidence["HTTPS"] = _ev(-1, True, "HTTPS unreachable")
 
@@ -425,11 +429,8 @@ def extract(
             (form.get("action") or "").strip().lower().startswith("mailto:")
             for form in forms
         )
-        has_mail_call = "mail(" in html.lower()
         evidence["InfoEmail"] = _ev(
-            -1 if (mailto_form or has_mail_call) else 1,
-            True,
-            "mailto/mail() detected" if (mailto_form or has_mail_call) else "",
+            -1 if mailto_form else 1, True, "form sends to an email address" if mailto_form else ""
         )
 
         # AbnormalURL (canonical / og:url mismatch)

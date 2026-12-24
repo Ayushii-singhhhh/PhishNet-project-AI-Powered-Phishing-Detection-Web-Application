@@ -20,6 +20,7 @@ from urllib3.util.connection import create_connection
 ALLOWED_PORTS = {80, 443, 8080, 8443}
 MAX_BODY_BYTES = 1536 * 1024  # 1.5 MiB
 USER_AGENT = "PhishNetScanner/2.0"
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
 class UnsafeTarget(Exception):
@@ -30,10 +31,29 @@ def _allow_private() -> bool:
     return os.environ.get("PHISHNET_ALLOW_PRIVATE", "") == "1"
 
 
+def _embedded_ipv4(addr: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """Return the IPv4 address carried inside an IPv6 transition address, if any."""
+    if addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    if addr.sixtofour is not None:
+        return addr.sixtofour
+    if addr.teredo is not None:
+        return addr.teredo[1]
+    if addr in _NAT64:
+        return ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+    return None
+
+
 def is_public_ip(ip: str) -> bool:
-    """Return True if the IP address is globally routable and not multicast."""
+    """Return True if the IP, and any IPv4 address embedded in it, is globally routable."""
     addr = ipaddress.ip_address(ip.split("%", 1)[0])
-    return bool(addr.is_global and not addr.is_multicast)
+    if not addr.is_global or addr.is_multicast:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address):
+        inner = _embedded_ipv4(addr)
+        if inner is not None:
+            return bool(inner.is_global and not inner.is_multicast)
+    return True
 
 
 def resolve_public(host: str, port: int) -> str:
@@ -342,6 +362,10 @@ def tls_info(host: str, port: int = 443, timeout: float = 5) -> dict:
         "age_days": None,
         "error": None,
     }
+
+    if not _allow_private() and port not in ALLOWED_PORTS:
+        result["error"] = "port-not-checked"
+        return result
 
     try:
         ip = resolve_public(host, port)

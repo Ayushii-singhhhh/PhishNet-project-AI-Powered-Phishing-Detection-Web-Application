@@ -41,13 +41,22 @@ npm run dev
 
 Vite proxies `/api/*` requests to `http://127.0.0.1:8000`. To build the static bundle into `dist/` for production serving by FastAPI, run `npm run build`.
 
+### 3. Tests
+
+```bash
+cd phishnet-backend
+pip install -r requirements-dev.txt
+pytest            # fast tests, no internet needed
+pytest -m live    # scans about 40 real sites; all must score under 30
+```
+
 ---
 
 ## Environment Variables
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `TRUST_PROXY` | `"1"` | When `"1"`, uses the first `X-Forwarded-For` IP for rate limiting. |
+| `CLIENT_IP_HEADER` | `true-client-ip` on Render, otherwise empty | Header the host sets to the visitor's real IP, used for rate limiting. Never use `X-Forwarded-For`: callers can fake it. |
 | `PHISHNET_API_KEYS` | *(empty)* | Comma-separated API keys for Pro bulk scanning (`/api/bulk`, `/api/pro/check`). |
 | `SITE_URL` | *(empty)* | Public base URL (used for `robots.txt`, `sitemap.xml`, and `__SITE_URL__` in `index.html`). |
 | `FREE_SCANS_PER_MINUTE` | `8` | Sliding-window per-IP rate limit on `POST /api/scan`. |
@@ -61,10 +70,10 @@ Vite proxies `/api/*` requests to `http://127.0.0.1:8000`. To build the static b
 
 ## How Scoring Works
 
-1. **URL & Domain Anatomy**: Extracts the 9 URL-only UCI features and checks for punycode, URL shorteners, bare IP hosts, risky TLDs, free-tier hosting, and brand look-alikes / typosquatting.
+1. **URL & Domain Anatomy**: Extracts the 9 URL-only UCI features and checks for punycode, URL shorteners, bare IP hosts, risky TLDs, free-tier hosting, and brand look-alikes / typosquatting. Brands and the domains they really own are listed in `phishnet-backend/data/brands.toml`.
 2. **Parallel Network Inspection**: Runs DNS resolution, TLS certificate inspection, RDAP domain registration lookup, and SSRF-safe HTML fetching (manual redirect validation, 1.5 MB cap, no JavaScript execution).
 3. **ML Ensemble**: Scales the 30 UCI features, projects with `PCA(16)`, and averages phishing probabilities from Random Forest, RBF SVM, and a plain-NumPy 3-layer MLP (`ann_weights.npz`, no TensorFlow).
-4. **Risk Score (0–100)**: Combines `mean_model_probability * 100` with rule-based risk points. Curated well-known domains are capped at `6`; blocklisted domains score `100`. Verdicts map to `Looks safe` (`0–29`), `Suspicious` (`30–59`), `Likely phishing` (`60–100`), or `Could not reach this site` when unreachable with risk `< 60`.
+4. **Risk Score (0–100)**: Combines `mean_model_probability * 100` with rule-based risk points. Well-known and official brand domains are capped at `6`, except pages on platforms where anyone can publish (such as `sites.google.com`); blocklisted domains score `100`. If a link leads to a different site, the destination is scored too and the higher risk wins; a shortened link takes the score of where it leads. Verdicts map to `Looks safe` (`0–29`), `Suspicious` (`30–59`), `Likely phishing` (`60–100`), or `Could not reach this site` when unreachable with risk `< 60`.
 
 ### Label Convention
 
@@ -78,14 +87,16 @@ P(phishing) = 1 - P(class 1)
 
 ## Honest Model Accuracy
 
+Precision and recall are for **phishing**: recall is the share of phishing sites caught.
+
 Measured by `phishnet-backend/train_models.py` after dropping `Index`, exact duplicates, and contradictory duplicates (`5,721` unique samples total: `4,576` train / `1,145` test, stratified 80/20 split):
 
 | Model | Accuracy | Precision | Recall | F1 | AUC |
 | --- | --- | --- | --- | --- | --- |
-| Random Forest | 92.40% | 91.18% | 93.32% | 92.24% | 0.9750 |
-| SVM | 93.28% | 92.21% | 94.04% | 93.12% | 0.9812 |
-| ANN (MLP) | 92.66% | 91.52% | 93.50% | 92.50% | 0.9803 |
-| Ensemble (average) | 92.93% | 92.01% | 93.50% | 92.75% | 0.9819 |
+| Random Forest | 92.40% | 93.60% | 91.54% | 92.56% | 0.9750 |
+| SVM | 93.28% | 94.31% | 92.55% | 93.42% | 0.9812 |
+| ANN (MLP) | 92.66% | 93.78% | 91.88% | 92.82% | 0.9803 |
+| Ensemble (average) | 92.93% | 93.81% | 92.39% | 93.09% | 0.9819 |
 
 Splitting the raw dataset randomly before de-duplicating leaks identical rows between train and test and artificially inflates accuracy (such as earlier `95.88%` figures). See `phishnet-backend/evaluate_honest.py` for the standalone check.
 
