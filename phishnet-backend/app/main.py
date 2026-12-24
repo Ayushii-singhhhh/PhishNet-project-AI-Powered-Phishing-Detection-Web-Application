@@ -4,31 +4,63 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
 import json
+import logging
 import os
 import re
 import threading
 import time
 from collections import defaultdict, deque
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from html import escape
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from app import db, scanner
+from app import db, feeds, scanner
 
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _REPORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 
 _BASE_DIR = Path(__file__).resolve().parent.parent
-_METRICS_PATH = _BASE_DIR / "models" / "metrics.json"
 _DEFAULT_STATIC_DIR = _BASE_DIR.parent / "dist"
+
+_log = logging.getLogger("phishnet")
+
+_SECURITY_HEADERS = {
+    "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; "
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+
+_FEEDBACK_PER_MINUTE = 10
+_SHARE_IMAGES = {"phishing", "suspicious", "safe"}
+
+_RATE_WINDOW_SECONDS = 60.0
+_RATE_SWEEP_SIZE = 1000
 
 _rate_lock = threading.Lock()
 _rate_buckets: dict[str, deque[float]] = defaultdict(deque)
@@ -39,8 +71,20 @@ def _api_keys() -> set[str]:
     return {k.strip() for k in raw.split(",") if k.strip()}
 
 
-def _trust_proxy() -> bool:
-    return os.environ.get("TRUST_PROXY", "1") == "1"
+def _client_ip_header() -> str:
+    """Name of the header the hosting platform sets to the caller's real IP.
+
+    X-Forwarded-For is never used: callers can put anything in it. Render sets RENDER=true
+    and sits behind Cloudflare, which overwrites True-Client-IP on every request.
+    """
+    configured = os.environ.get("CLIENT_IP_HEADER")
+    if configured is not None:
+        return configured.strip()
+    return "true-client-ip" if os.environ.get("RENDER") else ""
+
+
+def _contact_email() -> str:
+    return os.environ.get("CONTACT_EMAIL", "").strip()
 
 
 def _free_scans_per_minute() -> int:
@@ -79,25 +123,34 @@ def _site_url(request: Request) -> str:
 
 
 def _client_ip(request: Request) -> str:
-    if _trust_proxy():
-        xff = request.headers.get("x-forwarded-for", "")
-        if xff:
-            return xff.split(",", 1)[0].strip()
-    return request.client.host if request.client else "unknown"
+    """Return the caller's rate-limit identity: an IPv4 address or an IPv6 /64 network."""
+    raw = request.client.host if request.client else "unknown"
+    header = _client_ip_header()
+    if header:
+        raw = request.headers.get(header, "").strip() or raw
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return request.client.host if request.client else "unknown"
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is None:
+        return str(ipaddress.ip_network((addr, 64), strict=False))
+    return str(addr)
 
 
-def _check_rate_limit(ip: str) -> None:
-    limit = _free_scans_per_minute()
+def _check_rate_limit(ip: str, limit: int, what: str = "scans") -> None:
     now = time.monotonic()
-    cutoff = now - 60.0
+    cutoff = now - _RATE_WINDOW_SECONDS
     with _rate_lock:
-        bucket = _rate_buckets[ip]
+        if len(_rate_buckets) >= _RATE_SWEEP_SIZE:
+            for key in [k for k, b in _rate_buckets.items() if not b or b[-1] < cutoff]:
+                del _rate_buckets[key]
+        bucket = _rate_buckets[f"{what}:{ip}"]
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
         if len(bucket) >= limit:
             raise HTTPException(
                 status_code=429,
-                detail=f"Rate limit exceeded ({limit} scans per minute). Please wait a moment and try again.",
+                detail=f"Rate limit exceeded ({limit} {what} per minute). Please wait a moment and try again.",
             )
         bucket.append(now)
 
@@ -113,6 +166,13 @@ def _require_api_key(x_api_key: str | None) -> None:
         raise HTTPException(status_code=401, detail="Invalid or missing API key.")
 
 
+def _csv_safe(value: Any) -> Any:
+    """Stop spreadsheets running a cell as a formula: a scanned URL is untrusted text."""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return f"'{value}"
+    return value
+
+
 def _valid_client_id(raw: str | None) -> str:
     if raw and _CLIENT_ID_RE.match(raw):
         return raw
@@ -122,8 +182,12 @@ def _valid_client_id(raw: str | None) -> str:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
-    scanner._get_ensemble()
+    if os.environ.get("RENDER") and not _contact_email():
+        _log.warning("CONTACT_EMAIL is not set: the contact page has no address on it")
+    scanner.get_model()
+    feeds.start()
     yield
+    feeds.stop()
 
 
 app = FastAPI(
@@ -136,14 +200,36 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.update(_SECURITY_HEADERS)
+    if request.url.path != "/api/docs":  # Swagger UI loads its scripts from a CDN
+        response.headers["Content-Security-Policy"] = _CONTENT_SECURITY_POLICY
+    return response
+
+
+@app.exception_handler(db.Unavailable)
+def saved_scans_unavailable(_request: Request, _exc: db.Unavailable) -> JSONResponse:
+    return JSONResponse(
+        {"detail": "Saved scans can't be reached right now. Please try again in a minute."},
+        status_code=503,
+    )
+
+
 class ScanRequest(BaseModel):
     url: str
+
+
+class Feedback(BaseModel):
+    label: Literal["phishing", "legitimate", "unsure"]
+    comment: str = Field(default="", max_length=1000)
 
 
 class BulkScanRequest(BaseModel):
@@ -152,23 +238,47 @@ class BulkScanRequest(BaseModel):
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {"status": "ok", "saving": db.status()}
 
 
-@app.post("/api/scan")
+@app.get("/api/contact")
+def contact() -> dict[str, str]:
+    return {"email": _contact_email()}
+
+
+def _scan_events(raw_url: str, client_id: str) -> Iterator[str]:
+    """Send each check as it finishes, then the saved report.
+
+    When the visitor cancels, the server stops reading this and nothing is saved.
+    """
+    for event in scanner.scan_steps(raw_url):
+        if "report" in event:
+            event["report"]["saved"] = db.save(event["report"], client_id)
+        yield f"data: {json.dumps(event)}\n\n"
+
+
+@app.post("/api/scan", response_model=None)
 def scan_url(
     payload: ScanRequest,
     request: Request,
+    accept: str = Header(default=""),
     x_client_id: str | None = Header(default=None),
-) -> dict[str, Any]:
-    _check_rate_limit(_client_ip(request))
+) -> dict[str, Any] | StreamingResponse:
+    _check_rate_limit(_client_ip(request), _free_scans_per_minute())
+    client_id = _valid_client_id(x_client_id)
     try:
+        if "text/event-stream" in accept:
+            scanner.normalize(payload.url)  # a bad link is refused before the stream starts
+            return StreamingResponse(
+                _scan_events(payload.url, client_id),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
+            )
         report = scanner.scan(payload.url)
     except scanner.InvalidUrl as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    db.save(report, _valid_client_id(x_client_id))
-    return report
+    return {**report, "saved": db.save(report, client_id)}
 
 
 @app.get("/api/report/{scan_id}")
@@ -179,6 +289,22 @@ def get_report(scan_id: str) -> dict[str, Any]:
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found.")
     return report
+
+
+@app.post("/api/report/{scan_id}/feedback")
+def give_feedback(
+    scan_id: str,
+    payload: Feedback,
+    request: Request,
+    x_client_id: str | None = Header(default=None),
+) -> dict[str, bool]:
+    _check_rate_limit(_client_ip(request), _FEEDBACK_PER_MINUTE, "answers")
+    cid = _valid_client_id(x_client_id)
+    if not _REPORT_ID_RE.match(scan_id) or not db.add_feedback(
+        scan_id, cid, payload.label, payload.comment.strip()
+    ):
+        raise HTTPException(status_code=404, detail="Report not found.")
+    return {"ok": True}
 
 
 @app.get("/api/history")
@@ -197,13 +323,24 @@ def delete_history(x_client_id: str | None = Header(default=None)) -> dict[str, 
     return {"deleted": db.clear(cid)}
 
 
+@app.delete("/api/history/{scan_id}")
+def delete_one(scan_id: str, x_client_id: str | None = Header(default=None)) -> dict[str, bool]:
+    cid = _valid_client_id(x_client_id)
+    # Bulk scans belong to nobody, so a missing ID must not match them.
+    if not cid or not _REPORT_ID_RE.match(scan_id) or not db.delete(scan_id, cid):
+        raise HTTPException(status_code=404, detail="Report not found.")
+    return {"ok": True}
+
+
 def _scan_one_for_bulk(raw_url: str) -> dict[str, Any]:
     try:
         report = scanner.scan(raw_url)
-        db.save(report, "")
-        return report
-    except Exception as exc:
+        return {**report, "saved": db.save(report, "")}
+    except scanner.InvalidUrl as exc:
         return {"url": raw_url, "error": str(exc)}
+    except Exception:
+        _log.exception("bulk scan item failed")
+        return {"url": raw_url, "error": "This link could not be checked."}
 
 
 @app.post("/api/bulk")
@@ -241,7 +378,9 @@ def bulk_scan(
         )
         for item in results:
             if "error" in item:
-                writer.writerow([item.get("url", ""), "", "", "", "", "", "", "", item["error"]])
+                writer.writerow(
+                    [_csv_safe(item.get("url", "")), "", "", "", "", "", "", "", item["error"]]
+                )
             else:
                 tech = item.get("technical", {})
                 reasons = "; ".join(
@@ -251,14 +390,14 @@ def bulk_scan(
                 )[:300]
                 writer.writerow(
                     [
-                        item.get("url", ""),
+                        _csv_safe(item.get("url", "")),
                         item.get("verdict", {}).get("label", ""),
                         item.get("risk", ""),
-                        item.get("domain", ""),
+                        _csv_safe(item.get("domain", "")),
                         tech.get("domain_age_days", ""),
                         tech.get("https", ""),
-                        reasons,
-                        item.get("id", ""),
+                        _csv_safe(reasons),
+                        _csv_safe(item["id"]) if item["saved"] else "",
                         "",
                     ]
                 )
@@ -279,9 +418,7 @@ def check_pro_key(x_api_key: str | None = Header(default=None)) -> dict[str, boo
 
 @app.get("/api/model-info")
 def model_info() -> dict[str, Any]:
-    if not _METRICS_PATH.is_file():
-        raise HTTPException(status_code=404, detail="Model metrics not found.")
-    return json.loads(_METRICS_PATH.read_text(encoding="utf-8"))
+    return scanner.get_model().card
 
 
 @app.get("/robots.txt", response_class=PlainTextResponse)
@@ -291,7 +428,6 @@ def robots_txt(request: Request) -> str:
         "User-agent: *\n"
         "Allow: /\n"
         "Disallow: /api/\n"
-        "Disallow: /r/\n"
         f"Sitemap: {site}/sitemap.xml\n"
     )
 
@@ -299,7 +435,7 @@ def robots_txt(request: Request) -> str:
 @app.get("/sitemap.xml")
 def sitemap_xml(request: Request) -> Response:
     site = _site_url(request)
-    urls = [f"{site}/", f"{site}/about", f"{site}/bulk"]
+    urls = [f"{site}/{page}" for page in ("", "about", "bulk", "privacy", "contact")]
     entries = "".join(f"<url><loc>{u}</loc></url>" for u in urls)
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
@@ -308,6 +444,36 @@ def sitemap_xml(request: Request) -> Response:
         "</urlset>"
     )
     return Response(content=xml, media_type="application/xml")
+
+
+def _saved_report(scan_id: str) -> dict[str, Any] | None:
+    if not _REPORT_ID_RE.match(scan_id):
+        return None
+    try:
+        return db.get(scan_id)
+    except db.Unavailable:
+        return None
+
+
+def _with_share_preview(html: str, report: dict[str, Any], site: str) -> str:
+    """Describe one report in the page's tags: WhatsApp previews are built without JavaScript."""
+    verdict = report["verdict"]
+    title = f"{verdict['label']}: {report['domain']}"
+    about = f"Risk {report['risk']} of 100. Checked by PhishNet. Open to see why."
+    image = verdict["id"] if verdict["id"] in _SHARE_IMAGES else "default"
+    html = re.sub(r"<title>[^<]*", lambda _: f"<title>{escape(title)}", html, count=1)
+    for name, value in {
+        "description": about,
+        "og:title": title,
+        "og:description": about,
+        "og:url": f"{site}/r/{report['id']}",
+        "og:image": f"{site}/og/{image}.png",
+        "twitter:title": title,
+        "twitter:description": about,
+    }.items():
+        tag = rf'(<meta\s+(?:name|property)="{name}"\s+content=")[^"]*'
+        html = re.sub(tag, lambda m, v=value: m.group(1) + escape(v), html, count=1)
+    return html
 
 
 _static_root = _static_dir()
@@ -329,8 +495,13 @@ if _static_root.is_dir():
 
         index_file = _static_root / "index.html"
         if index_file.is_file():
-            html = index_file.read_text(encoding="utf-8").replace(
-                "__SITE_URL__", _site_url(request)
-            )
-            return HTMLResponse(content=html)
+            site = _site_url(request)
+            html = index_file.read_text(encoding="utf-8").replace("__SITE_URL__", site)
+            headers = {}
+            if full_path.startswith("r/"):
+                headers["X-Robots-Tag"] = "noindex"  # reports are for sharing, not for Google
+                report = _saved_report(full_path[2:].rstrip("/"))
+                if report:
+                    html = _with_share_preview(html, report, site)
+            return HTMLResponse(content=html, headers=headers)
         return JSONResponse({"detail": "Not found"}, status_code=404)

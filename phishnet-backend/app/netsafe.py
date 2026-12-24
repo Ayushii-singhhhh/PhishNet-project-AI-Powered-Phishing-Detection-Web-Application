@@ -2,24 +2,31 @@
 
 from __future__ import annotations
 
+import html as html_lib
 import ipaddress
 import os
+import re
 import socket
 import ssl
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import cache, cached_property
 from urllib.parse import urljoin, urlsplit
 
 import requests
 import urllib3
+from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 from urllib3.util.connection import create_connection
+from urllib3.util.ssl_ import create_urllib3_context
 
 ALLOWED_PORTS = {80, 443, 8080, 8443}
 MAX_BODY_BYTES = 1536 * 1024  # 1.5 MiB
 USER_AGENT = "PhishNetScanner/2.0"
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
 class UnsafeTarget(Exception):
@@ -30,10 +37,29 @@ def _allow_private() -> bool:
     return os.environ.get("PHISHNET_ALLOW_PRIVATE", "") == "1"
 
 
+def _embedded_ipv4(addr: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """Return the IPv4 address carried inside an IPv6 transition address, if any."""
+    if addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    if addr.sixtofour is not None:
+        return addr.sixtofour
+    if addr.teredo is not None:
+        return addr.teredo[1]
+    if addr in _NAT64:
+        return ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+    return None
+
+
 def is_public_ip(ip: str) -> bool:
-    """Return True if the IP address is globally routable and not multicast."""
+    """Return True if the IP, and any IPv4 address embedded in it, is globally routable."""
     addr = ipaddress.ip_address(ip.split("%", 1)[0])
-    return bool(addr.is_global and not addr.is_multicast)
+    if not addr.is_global or addr.is_multicast:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address):
+        inner = _embedded_ipv4(addr)
+        if inner is not None:
+            return bool(inner.is_global and not inner.is_multicast)
+    return True
 
 
 def resolve_public(host: str, port: int) -> str:
@@ -110,15 +136,34 @@ class SafeHTTPSConnectionPool(urllib3.HTTPSConnectionPool):
     ConnectionCls = SafeHTTPSConnection
 
 
+# Reading the list of trusted certificates took more processor time than the rest of a
+# request, so it is read once and shared. Every connection is still verified against it.
+@cache
+def _fetch_context() -> ssl.SSLContext:
+    context = create_urllib3_context()
+    context.load_verify_locations(requests.certs.where())
+    return context
+
+
+@cache
+def _system_context() -> ssl.SSLContext:
+    return ssl.create_default_context()
+
+
 class SafeHTTPAdapter(HTTPAdapter):
     """Requests HTTPAdapter enforcing DNS-rebinding-safe connection pools."""
 
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        pool_kwargs["ssl_context"] = _fetch_context()
         super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
         self.poolmanager.pool_classes_by_scheme = {
             "http": SafeHTTPConnectionPool,
             "https": SafeHTTPSConnectionPool,
         }
+
+    def cert_verify(self, conn, url, verify, cert):
+        super().cert_verify(conn, url, verify, cert)
+        conn.ca_certs = None  # the shared context already has them
 
 
 def make_safe_session() -> requests.Session:
@@ -140,6 +185,11 @@ class FetchResult:
     status: int | None
     html: str
     redirects: list[str] = field(default_factory=list)
+
+    @cached_property
+    def soup(self) -> BeautifulSoup:
+        """The parsed page. Parsing a big page is slow, so it is done once."""
+        return BeautifulSoup(self.html, "lxml")
 
 
 def _find_unsafe_target(exc: BaseException) -> UnsafeTarget | None:
@@ -170,8 +220,45 @@ def _should_decode_body(content_type: str) -> bool:
     return ("html" in ct) or ("xml" in ct)
 
 
-def safe_fetch(url: str, timeout: float = 6, max_redirects: int = 6) -> FetchResult:
-    """Fetch an untrusted URL safely with manual redirect validation and a 1.5 MiB cap."""
+_META_RE = re.compile(r"<meta\b[^>]{0,1000}>", re.IGNORECASE)
+_REFRESH_RE = re.compile(
+    r"content\s*=\s*[\"']?\s*(\d{1,4})\s*[;,]\s*url\s*=\s*[\"']?([^\"'>\s]{1,2048})", re.IGNORECASE
+)
+_SCRIPT_REDIRECT_RE = re.compile(
+    r"location(?:\.href)?\s*(?:=\s*|\.(?:replace|assign)\(\s*)[\"'](https?://[^\"'\s]{1,2048})[\"']"
+)
+_HIDDEN_BLOCK_RE = re.compile(r"<(script|style|noscript)\b.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+_NOSCRIPT_RE = re.compile(r"<noscript\b.*?</noscript\s*>", re.IGNORECASE | re.DOTALL)
+
+
+def page_redirect(html: str, base_url: str) -> str | None:
+    """Return where a page sends its visitors by itself, using meta refresh or a script.
+
+    Scripts are never run. They are only read on nearly empty pages, where forwarding is
+    the page's whole purpose.
+    """
+    for tag in _META_RE.findall(_NOSCRIPT_RE.sub("", html[:50_000])):
+        if "refresh" in tag.lower():
+            found = _REFRESH_RE.search(tag)
+            if found and int(found[1]) <= 10:
+                return urljoin(base_url, html_lib.unescape(found[2]))
+    if len(html) <= 20_000:
+        text = re.sub(r"<[^>]*>", " ", _HIDDEN_BLOCK_RE.sub(" ", html))
+        if len(" ".join(text.split())) < 200:
+            found = _SCRIPT_REDIRECT_RE.search(html)
+            if found:
+                return found[1]
+    return None
+
+
+def safe_fetch(
+    url: str, timeout: float = 6, max_redirects: int = 6, deadline: float | None = None
+) -> FetchResult:
+    """Fetch an untrusted URL safely with manual redirect validation and a 1.5 MiB cap.
+
+    deadline is a time.monotonic() value after which no further request is made.
+    """
+    deadline = time.monotonic() + 30 if deadline is None else deadline
     current_url = url.strip()
     redirects: list[str] = []
     session = make_safe_session()
@@ -215,9 +302,13 @@ def safe_fetch(url: str, timeout: float = 6, max_redirects: int = 6) -> FetchRes
             # Pre-validate DNS before initiating HTTP request; _new_conn re-validates on connect.
             resolve_public(host, port)
 
+            remaining_s = deadline - time.monotonic()
+            if remaining_s <= 0:
+                return FetchResult(False, "timeout", None, None, "", redirects)
+
             resp = session.get(
                 current_url,
-                timeout=timeout,
+                timeout=min(timeout, remaining_s),
                 allow_redirects=False,
                 stream=True,
             )
@@ -246,6 +337,8 @@ def safe_fetch(url: str, timeout: float = 6, max_redirects: int = 6) -> FetchRes
                     chunks: list[bytes] = []
                     total = 0
                     for chunk in resp.iter_content(chunk_size=16384):
+                        if time.monotonic() > deadline:
+                            break
                         if not chunk:
                             continue
                         remaining = MAX_BODY_BYTES - total
@@ -261,6 +354,12 @@ def safe_fetch(url: str, timeout: float = 6, max_redirects: int = 6) -> FetchRes
                     html = b"".join(chunks).decode(encoding, errors="replace")
             finally:
                 resp.close()
+
+            forward = page_redirect(html, current_url)
+            if forward and forward not in (url, *redirects) and len(redirects) < max_redirects:
+                redirects.append(forward)
+                current_url = forward
+                continue
 
             return FetchResult(
                 ok=True,
@@ -343,13 +442,17 @@ def tls_info(host: str, port: int = 443, timeout: float = 5) -> dict:
         "error": None,
     }
 
+    if not _allow_private() and port not in ALLOWED_PORTS:
+        result["error"] = "port-not-checked"
+        return result
+
     try:
         ip = resolve_public(host, port)
     except UnsafeTarget as exc:
         result["error"] = str(exc)
         return result
 
-    ctx = ssl.create_default_context()
+    ctx = _system_context()
     try:
         with socket.create_connection((ip, port), timeout=timeout) as sock:
             with ctx.wrap_socket(sock, server_hostname=host) as ssock:

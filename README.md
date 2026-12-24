@@ -4,7 +4,7 @@
 
 Paste any URL to see its risk score, where it really goes, and why it looks safe or suspicious.
 
-PhishNet is a public phishing-link inspection web app. Paste any URL to inspect its domain anatomy, DNS/RDAP registration age, TLS certificate, and HTML structure without executing untrusted JavaScript, then combine those signals with a three-model machine-learning ensemble to produce a probabilistic risk score (0–100) and plain-English findings.
+PhishNet is a public phishing-link inspection web app. Paste any URL to inspect its domain anatomy, DNS/RDAP registration age, TLS certificate, and HTML structure without executing untrusted JavaScript, then combine those signals with public scam lists and a machine-learning model to produce a probabilistic risk score (0–100) and plain-English findings.
 
 > PhishNet provides **probabilistic risk estimates**, not guarantees. It cannot prove that a website is safe or that it is a scam.
 
@@ -41,61 +41,97 @@ npm run dev
 
 Vite proxies `/api/*` requests to `http://127.0.0.1:8000`. To build the static bundle into `dist/` for production serving by FastAPI, run `npm run build`.
 
+### 3. Tests
+
+```bash
+cd phishnet-backend
+pip install -r requirements-dev.txt
+pytest            # fast tests, no internet needed
+pytest -m live    # scans about 40 real sites; all must score under 30
+```
+
+Set `PHISHNET_TEST_DATABASE_URL` to a throwaway Postgres on your own machine to run the storage tests against it too. They empty the `scans` table.
+
+### 4. Saving scans in Postgres (optional)
+
+Without this, scans are saved in a local SQLite file. To use Postgres, put `DATABASE_URL=...` in `phishnet-backend/.env` (ignored by git), then:
+
+```bash
+pip install -r requirements-dev.txt
+uvicorn app.main:app --port 8000 --env-file .env
+```
+
 ---
 
 ## Environment Variables
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `TRUST_PROXY` | `"1"` | When `"1"`, uses the first `X-Forwarded-For` IP for rate limiting. |
+| `CLIENT_IP_HEADER` | `true-client-ip` on Render, otherwise empty | Header the host sets to the visitor's real IP, used for rate limiting. Never use `X-Forwarded-For`: callers can fake it. |
 | `PHISHNET_API_KEYS` | *(empty)* | Comma-separated API keys for Pro bulk scanning (`/api/bulk`, `/api/pro/check`). |
 | `SITE_URL` | *(empty)* | Public base URL (used for `robots.txt`, `sitemap.xml`, and `__SITE_URL__` in `index.html`). |
 | `FREE_SCANS_PER_MINUTE` | `8` | Sliding-window per-IP rate limit on `POST /api/scan`. |
 | `BULK_MAX_URLS` | `50` | Maximum number of URLs allowed in a single `POST /api/bulk` request. |
+| `CONTACT_EMAIL` | *(empty)* | Public email address shown on `/contact`. The privacy policy sends people there, so set it before launch. |
 | `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed CORS origins (`http://localhost:5173` is also included). |
+| `PHISHNET_FEEDS` | `"1"` | Set to `"0"` to turn off the scam-list downloads. |
+| `DATABASE_URL` | *(empty)* | Postgres address for saved scans, for example from [Neon](https://neon.com). Contains a password: never commit it. |
+| `PHISHNET_DB` | `phishnet-backend/data/phishnet.db` | SQLite file used when `DATABASE_URL` is empty. |
+| `KEEP_SCANS_DAYS` | `90` | Saved scans are deleted after this many days. The website text says 90. |
+| `MAX_SAVED_SCANS` | `100000` | Above this, the oldest scans are deleted first, to stay within free storage. |
 | `STATIC_DIR` | `../../dist` (relative to `app/main.py`) | Directory containing the built React SPA (`index.html` and `assets/`). |
 
 *(For local testing against `127.0.0.1` targets, `PHISHNET_ALLOW_PRIVATE=1` disables the SSRF private-IP and port restrictions; keep it unset in production.)*
 
 ---
 
+## Live Progress
+
+`POST /api/scan` returns the finished report. With `Accept: text/event-stream` it sends `data:` lines while it works: `{"step": "age", "status": "warn", "days": 6}` for each check (`address`, `lists`, `age`, `certificate`, `page`; status `done`, `warn`, `bad` or `unknown`), then `{"report": {...}}`. If the link leads to another site, its checks are sent again for that site. A cancelled scan is not saved.
+
+---
+
 ## How Scoring Works
 
-1. **URL & Domain Anatomy**: Extracts the 9 URL-only UCI features and checks for punycode, URL shorteners, bare IP hosts, risky TLDs, free-tier hosting, and brand look-alikes / typosquatting.
-2. **Parallel Network Inspection**: Runs DNS resolution, TLS certificate inspection, RDAP domain registration lookup, and SSRF-safe HTML fetching (manual redirect validation, 1.5 MB cap, no JavaScript execution).
-3. **ML Ensemble**: Scales the 30 UCI features, projects with `PCA(16)`, and averages phishing probabilities from Random Forest, RBF SVM, and a plain-NumPy 3-layer MLP (`ann_weights.npz`, no TensorFlow).
-4. **Risk Score (0–100)**: Combines `mean_model_probability * 100` with rule-based risk points. Curated well-known domains are capped at `6`; blocklisted domains score `100`. Verdicts map to `Looks safe` (`0–29`), `Suspicious` (`30–59`), `Likely phishing` (`60–100`), or `Could not reach this site` when unreachable with risk `< 60`.
+1. **Scam lists**: Links reported to [OpenPhish](https://openphish.com/) or [phishunt](https://phishunt.io/) score `100`. The lists refresh hourly in memory.
+2. **URL & brand checks**: Look-alike and misspelled brand names, look-alike letters from other alphabets, raw IP addresses, shorteners, risky endings and free hosting. Brands and the domains they own are in `phishnet-backend/data/brands.toml`.
+3. **Network checks**: DNS, TLS certificate, domain age (RDAP) and an SSRF-safe page fetch run in parallel within about 10 seconds. JavaScript is never run. Pages are checked for a brand's name on someone else's site, and password, OTP or card fields. Redirects written into the page are followed.
+4. **Model**: One gradient-boosting model estimates the phishing probability from 15 features. Anything not measured is passed as missing, never guessed.
+5. **Risk score (0-100)**: `100 x probability + rule points` (rules add at most 60). Without at least one real warning sign the model counts for at most 25. Official brand sites are capped at 6, except pages where anyone can publish (such as `sites.google.com`). If a link leads to a different site, the destination is scored too and the higher risk wins; a shortened link takes the score of where it leads, and is not called safe if it does not show where. Verdicts: `Looks safe` (0-29), `Suspicious` (30-59), `Likely phishing` (60-100), or `Could not reach this site`.
 
 ### Label Convention
 
-In `phishnet-backend/phishing.csv` (the UCI Phishing Websites dataset), **`class = 1` means LEGITIMATE** and **`class = 0` means PHISHING**. Every model's positive-class output `P(class 1)` is the legitimacy probability, so everywhere in the codebase:
-
-```text
-P(phishing) = 1 - P(class 1)
-```
+In `phishnet-backend/phishing.csv` (the UCI Phishing Websites dataset), **`class = 1` means LEGITIMATE** and **`class = 0` means PHISHING**. `train_models.py` flips this once, on loading, so everywhere else `1` means phishing.
 
 ---
 
 ## Honest Model Accuracy
 
-Measured by `phishnet-backend/train_models.py` after dropping `Index`, exact duplicates, and contradictory duplicates (`5,721` unique samples total: `4,576` train / `1,145` test, stratified 80/20 split):
+One gradient-boosting model, measured by `phishnet-backend/train_models.py` on held-out rows (5,721 unique samples: 4,576 train / 1,145 test). Precision and recall are for **phishing**: recall is the share of phishing sites caught.
 
-| Model | Accuracy | Precision | Recall | F1 | AUC |
+| Test | Accuracy | Precision | Recall | F1 | AUC |
 | --- | --- | --- | --- | --- | --- |
-| Random Forest | 92.40% | 91.18% | 93.32% | 92.24% | 0.9750 |
-| SVM | 93.28% | 92.21% | 94.04% | 93.12% | 0.9812 |
-| ANN (MLP) | 92.66% | 91.52% | 93.50% | 92.50% | 0.9803 |
-| Ensemble (average) | 92.93% | 92.01% | 93.50% | 92.75% | 0.9819 |
+| All features measured | 94.67% | 96.17% | 93.40% | 94.76% | 0.9902 |
+| Page does not load | 90.92% | 93.87% | 88.16% | 90.92% | 0.9591 |
 
-Splitting the raw dataset randomly before de-duplicating leaks identical rows between train and test and artificially inflates accuracy (such as earlier `95.88%` figures). See `phishnet-backend/evaluate_honest.py` for the standalone check.
+Visitors can say whether a result was right. Their answers are in the `feedback` table and are deleted together with the scan. To review them:
+
+```sql
+SELECT s.url, s.risk, s.verdict, f.label, f.comment
+FROM feedback f JOIN scans s ON s.id = f.scan_id ORDER BY f.created_at DESC;
+```
+
+**These figures flatter every model trained on this dataset.** It dates from 2015 and phishing has changed: on live links the model alone catches far fewer. That is why scam lists and brand rules do much of the work, and why the model cannot raise the alarm without another warning sign.
+
+The model file is stored with `skops` instead of pickle, and the app refuses to start if its SHA-256 does not match `models/model_card.json`.
 
 ---
 
 ## Known Limitations
 
-- **Retired third-party signals**: The original UCI dataset relied on Alexa, Google PageRank, and Google Index counts, which are retired. PhishNet uses a curated well-known domain list (plus optional Tranco / blocklist files) and marks unmeasured signals as neutral/unverified rather than guessing.
+- **New scams**: A scam that is not on a list yet, copies a brand PhishNet does not know and sits on an older domain can still look safe.
 - **New legitimate sites**: Newly registered domains or newly issued TLS certificates may score as `Suspicious` because attackers frequently use fresh infrastructure.
-- **Ephemeral SQLite on free hosting**: By default, scan history and `/r/:id` reports are stored in `phishnet-backend/data/phishnet.db`. On free hosting tiers with ephemeral filesystems, stored reports reset on redeploy or container restart.
+- **Saved scans on free hosting**: Without `DATABASE_URL`, history and `/r/:id` reports are lost whenever a free host restarts. If the database is unreachable or its free monthly hours run out, scanning still works but new results are not saved; `/api/health` then shows `"saving": "failing"`.
 
 ---
 
@@ -106,7 +142,16 @@ Splitting the raw dataset randomly before de-duplicating leaks identical rows be
    - **Environment**: Python 3 (`3.12` recommended; or match `phishnet-backend/runtime.txt`)
    - **Build Command**: `pip install -r phishnet-backend/requirements.txt`
    - **Start Command**: `cd phishnet-backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-3. Set `SITE_URL` to your public `https://...` URL and optionally configure `PHISHNET_API_KEYS` for Pro bulk scans.
+3. To keep history and report links through restarts, create a free Postgres project on [Neon](https://neon.com) in the region closest to your Render service, and add its **pooled** connection string as the `DATABASE_URL` environment variable. The table is created on first start.
+4. Set `SITE_URL` to your public `https://...` URL, `CONTACT_EMAIL` to an address you read, and optionally `PHISHNET_API_KEYS` for Pro bulk scans.
+
+### Alert when the site is down
+
+`.github/workflows/uptime.yml` checks the live site about every 30 minutes. If it does not answer, or cannot save results, the check opens a GitHub issue and closes it when the site is well again. To get an email, open the repository on GitHub and choose **Watch → All Activity**.
+
+- It runs only from the `main` branch. Change `SITE_URL` in the file if the address changes.
+- GitHub turns it off after 60 days without activity in the repository. Turn it on again under **Actions → uptime**.
+- Each check wakes the free Render server for about 15 minutes. One service stays within the 750 free hours a month even if it never sleeps.
 
 ---
 

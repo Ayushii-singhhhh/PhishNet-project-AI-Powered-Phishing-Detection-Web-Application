@@ -1,140 +1,132 @@
-"""Train and evaluate Random Forest, SVM, and MLP (ANN) models on de-duplicated PhishNet data."""
+"""Train the phishing model on de-duplicated UCI data and write it with its model card.
+
+Run from phishnet-backend:  python train_models.py
+"""
+
+from __future__ import annotations
 
 import csv
+import hashlib
 import json
 from collections import Counter
+from datetime import date
 from pathlib import Path
 
-import joblib
 import numpy as np
-from sklearn.decomposition import PCA
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import (
-    accuracy_score,
-    f1_score,
-    precision_score,
-    recall_score,
-    roc_auc_score,
-)
+import sklearn
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
 from sklearn.model_selection import train_test_split
-from sklearn.neural_network import MLPClassifier
-from sklearn.preprocessing import StandardScaler
-from sklearn.svm import SVC
+from skops.io import dump
+
+from app.features import PAGE_CONTENT_FEATURES
+from app.models import CARD_FILE, MODEL_DIR, MODEL_FILE
+
+DATASET = Path(__file__).resolve().parent / "phishing.csv"
+
+# Features PhishNet can measure whose 2015 values point the right way. Left out:
+#  - WebsiteTraffic, PageRank, GoogleIndex, LinksPointingToPage, StatsReport: the services
+#    behind them are retired, so they could only be guessed.
+#  - ShortURL, Redirecting//, DomainRegLen, Favicon, HTTPSDomainURL, InfoEmail, AbnormalURL,
+#    WebsiteForwarding, UsingPopupWindow, IframeRedirection: in the 2015 data the warning value
+#    is more common on legitimate sites, so a model would learn the opposite of the truth.
+MODEL_FEATURES = [
+    "UsingIP",
+    "LongURL",
+    "Symbol@",
+    "PrefixSuffix-",
+    "SubDomains",
+    "HTTPS",
+    "NonStdPort",
+    "RequestURL",
+    "AnchorURL",
+    "LinksInScriptTags",
+    "ServerFormHandler",
+    "StatusBarCust",
+    "DisableRightClick",
+    "AgeofDomain",
+    "DNSRecording",
+]
+MISSING_PAGE_SHARE = 0.3
+SEED = 42
 
 
-def load_deduplicated_dataset(csv_path: Path) -> tuple[np.ndarray, np.ndarray]:
-    """Load CSV, drop Index, remove exact duplicates, and drop contradictory duplicates."""
-    with csv_path.open("r", encoding="utf-8", newline="") as f:
+def load_dataset(path: Path = DATASET) -> tuple[np.ndarray, np.ndarray]:
+    """Return (X, y) with y = 1 for phishing.
+
+    Exact duplicates and rows with contradictory labels are dropped first, so no row can
+    appear in both the training and the test split. In the CSV, class 1 means legitimate.
+    """
+    with path.open(encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
-        feature_cols = [c for c in (reader.fieldnames or []) if c not in ("Index", "class")]
-
-        seen_exact: set[tuple[tuple[int, ...], int]] = set()
-        exact_dedup_rows: list[tuple[tuple[int, ...], int]] = []
-
-        for row in reader:
-            features = tuple(int(row[c]) for c in feature_cols)
-            label = int(row["class"])
-            key = (features, label)
-            if key not in seen_exact:
-                seen_exact.add(key)
-                exact_dedup_rows.append(key)
-
-    # Any feature tuple appearing more than once after exact dedup has conflicting labels
-    feature_counts = Counter(features for features, _ in exact_dedup_rows)
-    clean_rows = [
-        (features, label)
-        for features, label in exact_dedup_rows
-        if feature_counts[features] == 1
-    ]
-
-    X = np.array([features for features, _ in clean_rows], dtype=np.float64)
-    y = np.array([label for _, label in clean_rows], dtype=np.int64)
-    return X, y
+        columns = [c for c in reader.fieldnames or [] if c not in ("Index", "class")]
+        rows = {(tuple(int(r[c]) for c in columns), int(r["class"])) for r in reader}
+    seen = Counter(values for values, _ in rows)
+    clean = sorted(row for row in rows if seen[row[0]] == 1)
+    X = np.array([values for values, _ in clean], dtype=np.float64)
+    y = np.array([1 - label for _, label in clean])
+    return X[:, [columns.index(name) for name in MODEL_FEATURES]], y
 
 
-def compute_metrics(y_true: np.ndarray, probs: np.ndarray) -> dict[str, float]:
-    """Compute rounded classification metrics from positive-class probabilities."""
-    preds = (probs >= 0.5).astype(int)
+def without_page(X: np.ndarray, rows: np.ndarray | slice = slice(None)) -> np.ndarray:
+    """Blank the page-content features, as when a site does not load."""
+    X = X.copy()
+    for i, name in enumerate(MODEL_FEATURES):
+        if name in PAGE_CONTENT_FEATURES:
+            X[rows, i] = np.nan
+    return X
+
+
+def train(X: np.ndarray, y: np.ndarray) -> HistGradientBoostingClassifier:
+    """Fit on data where some pages are missing. Safer values may only lower the risk."""
+    missing = np.random.default_rng(SEED).random(len(X)) < MISSING_PAGE_SHARE
+    model = HistGradientBoostingClassifier(
+        monotonic_cst=[-1] * len(MODEL_FEATURES), random_state=SEED
+    )
+    return model.fit(without_page(X, missing), y)
+
+
+def compute_metrics(y: np.ndarray, probability: np.ndarray) -> dict[str, float]:
+    """Metrics with phishing as the positive class."""
+    called = probability >= 0.5
     return {
-        "accuracy": round(float(accuracy_score(y_true, preds)), 4),
-        "precision": round(float(precision_score(y_true, preds)), 4),
-        "recall": round(float(recall_score(y_true, preds)), 4),
-        "f1": round(float(f1_score(y_true, preds)), 4),
-        "auc": round(float(roc_auc_score(y_true, probs)), 4),
+        "accuracy": round(float(accuracy_score(y, called)), 4),
+        "precision": round(float(precision_score(y, called)), 4),
+        "recall": round(float(recall_score(y, called)), 4),
+        "f1": round(float(f1_score(y, called)), 4),
+        "auc": round(float(roc_auc_score(y, probability)), 4),
     }
 
 
 def main() -> None:
-    base_dir = Path(__file__).resolve().parent
-    csv_path = base_dir / "phishing.csv"
-    models_dir = base_dir / "models"
-    models_dir.mkdir(parents=True, exist_ok=True)
-
-    X, y = load_deduplicated_dataset(csv_path)
-
+    X, y = load_dataset()
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42, stratify=y
+        X, y, test_size=0.2, random_state=SEED, stratify=y
     )
+    model = train(X_train, y_train)
 
-    scaler = StandardScaler()
-    X_train_scaled = scaler.fit_transform(X_train)
-    X_test_scaled = scaler.transform(X_test)
-
-    pca = PCA(n_components=16, random_state=42)
-    X_train_pca = pca.fit_transform(X_train_scaled)
-    X_test_pca = pca.transform(X_test_scaled)
-
-    rf_model = RandomForestClassifier(n_estimators=300, random_state=42, n_jobs=-1)
-    rf_model.fit(X_train_pca, y_train)
-
-    svm_model = SVC(kernel="rbf", probability=True, random_state=42)
-    svm_model.fit(X_train_pca, y_train)
-
-    ann_model = MLPClassifier(
-        hidden_layer_sizes=(6, 6),
-        activation="relu",
-        max_iter=1500,
-        random_state=42,
-    )
-    ann_model.fit(X_train_pca, y_train)
-
-    rf_probs = rf_model.predict_proba(X_test_pca)[:, 1]
-    svm_probs = svm_model.predict_proba(X_test_pca)[:, 1]
-    ann_probs = ann_model.predict_proba(X_test_pca)[:, 1]
-    ensemble_probs = (rf_probs + svm_probs + ann_probs) / 3.0
-
-    metrics_payload = {
-        "samples_total": int(len(X)),
-        "samples_train": int(len(X_train)),
-        "samples_test": int(len(X_test)),
+    path = MODEL_DIR / MODEL_FILE
+    dump(model, path)
+    card = {
+        "version": f"hgb-{date.today():%Y.%m.%d}",
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "sklearn": sklearn.__version__,
+        "dataset": "UCI Phishing Websites (2015), de-duplicated",
+        "positive_class": "phishing",
+        "features": MODEL_FEATURES,
+        "samples_total": len(X),
+        "samples_train": len(X_train),
+        "samples_test": len(X_test),
         "models": {
-            "Random Forest": compute_metrics(y_test, rf_probs),
-            "SVM": compute_metrics(y_test, svm_probs),
-            "ANN": compute_metrics(y_test, ann_probs),
-            "Ensemble (average)": compute_metrics(y_test, ensemble_probs),
+            "PhishNet model": compute_metrics(y_test, model.predict_proba(X_test)[:, 1]),
+            "When the page does not load": compute_metrics(
+                y_test, model.predict_proba(without_page(X_test))[:, 1]
+            ),
         },
     }
-
-    joblib.dump(scaler, models_dir / "scaler.pkl", compress=3)
-    joblib.dump(pca, models_dir / "pca.pkl", compress=3)
-    joblib.dump(rf_model, models_dir / "rf_model.pkl", compress=3)
-    joblib.dump(svm_model, models_dir / "svm_model.pkl", compress=3)
-
-    np.savez(
-        models_dir / "ann_weights.npz",
-        k3=ann_model.coefs_[0],
-        b3=ann_model.intercepts_[0],
-        k4=ann_model.coefs_[1],
-        b4=ann_model.intercepts_[1],
-        k5=ann_model.coefs_[2],
-        b5=ann_model.intercepts_[2],
-    )
-
-    (models_dir / "metrics.json").write_text(
-        json.dumps(metrics_payload, indent=2) + "\n", encoding="utf-8"
-    )
-
-    print(json.dumps(metrics_payload, indent=2))
+    text = json.dumps(card, indent=2) + "\n"
+    (MODEL_DIR / CARD_FILE).write_text(text, encoding="utf-8", newline="\n")
+    print(text)
 
 
 if __name__ == "__main__":

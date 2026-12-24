@@ -2,8 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 
 import { getReport } from "../api.js";
-import ReportView from "../components/ReportView.jsx";
-import ScanBox from "../components/ScanBox.jsx";
+import ReportView, { ResultBar } from "../components/ReportView.jsx";
 import useTitle from "../lib/useTitle.js";
 
 export default function Report() {
@@ -14,7 +13,7 @@ export default function Report() {
 
   const [report, setReport] = useState(hasMatchingState ? stateReport : null);
   const [loading, setLoading] = useState(!hasMatchingState);
-  const [notFound, setNotFound] = useState(false);
+  const [error, setError] = useState(null);
 
   useTitle(
     report
@@ -26,13 +25,13 @@ export default function Report() {
     if (hasMatchingState) {
       setReport(stateReport);
       setLoading(false);
-      setNotFound(false);
+      setError(null);
       return;
     }
 
     let cancelled = false;
     setLoading(true);
-    setNotFound(false);
+    setError(null);
 
     getReport(id)
       .then((data) => {
@@ -41,10 +40,10 @@ export default function Report() {
           setLoading(false);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
           setReport(null);
-          setNotFound(true);
+          setError(err);
           setLoading(false);
         }
       });
@@ -54,38 +53,46 @@ export default function Report() {
     };
   }, [id, hasMatchingState, stateReport]);
 
+  let body;
   if (loading) {
-    return (
-      <section className="panel">
-        <p className="muted" style={{ margin: 0 }}>
-          Loading scan report...
-        </p>
-      </section>
+    body = (
+      <p className="muted" style={{ margin: 0 }}>
+        Loading scan report...
+      </p>
     );
-  }
-
-  if (notFound || !report) {
-    return (
-      <section className="panel">
+  } else if (error && error.status !== 404) {
+    body = (
+      <>
+        <h1>Could not open this report</h1>
+        <p className="muted">{error.message}</p>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => window.location.reload()}
+        >
+          Try again
+        </button>
+      </>
+    );
+  } else if (!report) {
+    body = (
+      <>
         <h1>Report not found</h1>
         <p className="muted">
-          That scan report ID does not exist or may have been removed.
+          This report does not exist or has been deleted. Reports are kept for
+          90 days, or until the person who made them clears their history.
         </p>
         <Link to="/" className="btn btn-primary">
           Check a link
         </Link>
-      </section>
+      </>
     );
   }
 
   return (
     <>
-      <ReportView report={report} />
-
-      <section className="panel">
-        <h2>Check another link</h2>
-        <ScanBox compact />
-      </section>
+      <ResultBar report={report} />
+      {body ? <section className="panel">{body}</section> : <ReportView report={report} />}
     </>
   );
 }

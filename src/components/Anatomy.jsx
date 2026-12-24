@@ -5,7 +5,7 @@ function truncateTail(tail) {
   return tail.length > 42 ? `${tail.slice(0, 42)}...` : tail;
 }
 
-export default function Anatomy({ value, domain, tone = "" }) {
+export default function Anatomy({ value, domain, tone = "", subCaption = "anyone can add this" }) {
   const parsed = parseAddress(value, domain);
   if (!parsed || !parsed.host) {
     return null;
@@ -39,7 +39,7 @@ export default function Anatomy({ value, domain, tone = "" }) {
       {parsed.sub && (
         <span className="seg sub">
           <span className="seg-text">{parsed.sub}</span>
-          <span className="seg-cap">anyone can add this</span>
+          <span className="seg-cap">{subCaption}</span>
         </span>
       )}
 

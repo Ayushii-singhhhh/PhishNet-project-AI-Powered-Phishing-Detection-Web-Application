@@ -1,4 +1,4 @@
-"""Extract the 30 UCI Phishing Websites features with per-feature verification evidence."""
+"""Measure the 25 UCI Phishing Websites features that can still be checked today."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import tldextract
-from bs4 import BeautifulSoup
 
 FEATURES: list[str] = [
     "UsingIP",
@@ -36,11 +35,6 @@ FEATURES: list[str] = [
     "IframeRedirection",
     "AgeofDomain",
     "DNSRecording",
-    "WebsiteTraffic",
-    "PageRank",
-    "GoogleIndex",
-    "LinksPointingToPage",
-    "StatsReport",
 ]
 
 SHORTENERS: set[str] = {
@@ -72,26 +66,9 @@ SHORTENERS: set[str] = {
     "x.co",
 }
 
-UNKNOWN_DEFAULT: dict[str, int] = {
-    "PageRank": -1,
-    "DomainRegLen": -1,
-    "LinksPointingToPage": 0,
-    "WebsiteTraffic": 0,
-}
-
-HAS_ZERO: set[str] = {
-    "LongURL",
-    "SubDomains",
-    "HTTPS",
-    "AnchorURL",
-    "LinksInScriptTags",
-    "ServerFormHandler",
-    "WebsiteForwarding",
-    "WebsiteTraffic",
-    "LinksPointingToPage",
-}
-
-_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=())
+# The suffix list bundled with tldextract 5.4.0 predates India's bank.in and fin.in, so
+# without these every Indian bank would share the single domain "bank.in".
+_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=(), extra_suffixes=("bank.in", "fin.in"))
 _HEX_IP_RE = re.compile(r"^(0x[0-9a-f]+)(\.0x[0-9a-f]+)*$", re.IGNORECASE)
 _DEC_IP_RE = re.compile(r"^\d{8,10}$")
 _PASSWORD_RE = re.compile(r'type\s*=\s*["\']?password\b', re.IGNORECASE)
@@ -101,7 +78,7 @@ _RIGHT_CLICK_RE = re.compile(
     re.IGNORECASE,
 )
 
-_PAGE_CONTENT_FEATURES = (
+PAGE_CONTENT_FEATURES = (
     "WebsiteForwarding",
     "Favicon",
     "RequestURL",
@@ -115,14 +92,6 @@ _PAGE_CONTENT_FEATURES = (
     "UsingPopupWindow",
     "IframeRedirection",
 )
-
-
-def _unknown(name: str) -> int:
-    if name in UNKNOWN_DEFAULT:
-        return UNKNOWN_DEFAULT[name]
-    if name in HAS_ZERO:
-        return 0
-    return 1
 
 
 def is_ip(host: str) -> bool:
@@ -163,8 +132,8 @@ def _ev(value: int, verified: bool, note: str = "") -> dict[str, Any]:
     return {"value": value, "verified": verified, "note": note}
 
 
-def _unverified(name: str, note: str = "not measured") -> dict[str, Any]:
-    return {"value": _unknown(name), "verified": False, "note": note}
+def _unverified(note: str) -> dict[str, Any]:
+    return {"value": None, "verified": False, "note": note}
 
 
 def extract(
@@ -174,10 +143,8 @@ def extract(
     tls: dict[str, Any],
     rdap: dict[str, Any],
     dns_ok: bool,
-    popularity: dict[str, Any],
-    blocked: bool,
 ) -> dict[str, Any]:
-    """Extract all 30 UCI features, verification evidence, and metadata for a URL."""
+    """Measure every feature. Anything that could not be measured has value None."""
     parsed = urlsplit(url.strip())
     scheme = parsed.scheme.lower()
     host = (parsed.hostname or "").lower()
@@ -202,7 +169,7 @@ def extract(
     evidence["Symbol@"] = _ev(-1 if has_at else 1, True, "'@' in URL" if has_at else "")
     has_redir_slash = url.rfind("//") > 7
     evidence["Redirecting//"] = _ev(-1 if has_redir_slash else 1, True, "'//' after position 7" if has_redir_slash else "")
-    has_dash = "-" in host
+    has_dash = "-" in host.replace("xn--", "")  # the prefix of every non-English address
     evidence["PrefixSuffix-"] = _ev(-1 if has_dash else 1, True, "'-' in hostname" if has_dash else "")
 
     sub_count = len(sub_labels)
@@ -231,7 +198,9 @@ def extract(
     elif tls.get("reachable"):
         evidence["HTTPS"] = _ev(0, True, "TLS unverified")
     elif not dns_ok:
-        evidence["HTTPS"] = _ev(0, False, "site unreachable")
+        evidence["HTTPS"] = _unverified("site unreachable")
+    elif tls.get("error") in ("port-not-checked", "timeout"):
+        evidence["HTTPS"] = _unverified("not checked")
     else:
         evidence["HTTPS"] = _ev(-1, True, "HTTPS unreachable")
 
@@ -244,13 +213,13 @@ def extract(
         if exp_days is not None:
             evidence["DomainRegLen"] = _ev(-1 if exp_days <= 365 else 1, True, f"expires in {exp_days} days")
         else:
-            evidence["DomainRegLen"] = _unverified("DomainRegLen", "RDAP expiration unavailable")
+            evidence["DomainRegLen"] = _unverified("RDAP expiration unavailable")
 
         age_days = rdap.get("age_days")
         if age_days is not None:
             evidence["AgeofDomain"] = _ev(1 if age_days >= 180 else -1, True, f"{age_days} days")
         else:
-            evidence["AgeofDomain"] = _unverified("AgeofDomain", "RDAP age unavailable")
+            evidence["AgeofDomain"] = _unverified("RDAP age unavailable")
 
         rdap_found = rdap.get("found")
         if rdap_found is True:
@@ -260,34 +229,7 @@ def extract(
         else:
             evidence["DNSRecording"] = _ev(1 if dns_ok else -1, True, "DNS resolves" if dns_ok else "DNS failed")
 
-    # 3. Popularity & blocklist
-    if popularity.get("known"):
-        for feat in ("WebsiteTraffic", "PageRank", "GoogleIndex", "LinksPointingToPage"):
-            evidence[feat] = _ev(1, True, "curated well-known domain")
-    elif popularity.get("rank") is not None:
-        rank = int(popularity["rank"])
-        val = 1 if rank <= 100_000 else 0
-        evidence["WebsiteTraffic"] = _ev(val, True, f"Tranco #{rank}")
-        evidence["PageRank"] = _ev(val, True, f"Tranco #{rank}")
-        evidence["GoogleIndex"] = _unverified("GoogleIndex", "service retired")
-        evidence["LinksPointingToPage"] = _unverified("LinksPointingToPage", "service retired")
-    elif popularity.get("list_loaded"):
-        evidence["WebsiteTraffic"] = _ev(-1, True, "not in Tranco top 1M")
-        evidence["PageRank"] = _unverified("PageRank", "service retired")
-        evidence["GoogleIndex"] = _unverified("GoogleIndex", "service retired")
-        evidence["LinksPointingToPage"] = _unverified("LinksPointingToPage", "service retired")
-    else:
-        for feat in ("WebsiteTraffic", "PageRank", "GoogleIndex", "LinksPointingToPage"):
-            evidence[feat] = _unverified(feat, "no traffic list loaded")
-
-    blocklist_loaded = bool(popularity.get("blocklist_loaded"))
-    evidence["StatsReport"] = _ev(
-        -1 if blocked else 1,
-        bool(blocked or blocklist_loaded),
-        "blocklist match" if blocked else ("not on blocklist" if blocklist_loaded else "no blocklist loaded"),
-    )
-
-    # 4. Page content
+    # 3. Page content
     html = (getattr(fetch, "html", "") or "") if fetch else ""
     fetch_ok = bool(fetch and getattr(fetch, "ok", False) and html)
     redirects = list(getattr(fetch, "redirects", []) or []) if fetch else []
@@ -297,7 +239,7 @@ def extract(
         final_url = getattr(fetch, "final_url", None) or url
         final_host = (urlsplit(final_url).hostname or host).lower()
         _, base_reg, _ = split_domain(final_host)
-        soup = BeautifulSoup(html, "lxml")
+        soup = fetch.soup
 
         def is_external(link: str | None) -> bool | None:
             raw = (link or "").strip()
@@ -425,11 +367,8 @@ def extract(
             (form.get("action") or "").strip().lower().startswith("mailto:")
             for form in forms
         )
-        has_mail_call = "mail(" in html.lower()
         evidence["InfoEmail"] = _ev(
-            -1 if (mailto_form or has_mail_call) else 1,
-            True,
-            "mailto/mail() detected" if (mailto_form or has_mail_call) else "",
+            -1 if mailto_form else 1, True, "form sends to an email address" if mailto_form else ""
         )
 
         # AbnormalURL (canonical / og:url mismatch)
@@ -479,10 +418,9 @@ def extract(
         evidence["IframeRedirection"] = _ev(-1 if hidden_iframe else 1, True, "hidden/borderless iframe" if hidden_iframe else "")
     else:
         fetch_note = getattr(fetch, "error", None) or "page not fetched"
-        for feat in _PAGE_CONTENT_FEATURES:
-            evidence[feat] = _unverified(feat, fetch_note)
+        for feat in PAGE_CONTENT_FEATURES:
+            evidence[feat] = _unverified(fetch_note)
 
-    vector = [evidence[name]["value"] for name in FEATURES]
     meta = {
         "host": host,
         "registrable_domain": registrable,
@@ -491,4 +429,4 @@ def extract(
         "redirects": redirects,
         "has_password_field": has_password_field,
     }
-    return {"vector": vector, "evidence": evidence, "meta": meta}
+    return {"evidence": evidence, "meta": meta}

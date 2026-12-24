@@ -53,8 +53,11 @@ export function setProKey(key) {
   }
 }
 
-async function call(path, options = {}) {
-  const { headers = {}, body, blob = false, ...rest } = options;
+const NO_CONNECTION =
+  "Cannot reach the PhishNet server. Please check your connection and try again.";
+
+async function send(path, options = {}) {
+  const { headers = {}, body, ...rest } = options;
   const reqHeaders = {
     "X-Client-Id": clientId(),
     ...headers,
@@ -71,9 +74,7 @@ async function call(path, options = {}) {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
-    throw new Error(
-      "Cannot reach the PhishNet server. Please check your connection and try again."
-    );
+    throw new Error(NO_CONNECTION);
   }
 
   if (!response.ok) {
@@ -86,20 +87,39 @@ async function call(path, options = {}) {
     } catch {
       // Keep status-based fallback message.
     }
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
   }
 
-  if (blob) {
-    return response.blob();
-  }
-  return response.json();
+  return response;
 }
 
-export function scanUrl(url) {
-  return call("/api/scan", {
+async function call(path, options) {
+  return (await send(path, options)).json();
+}
+
+// Checks a link and returns its report. onStep is called as each check finishes.
+export async function scanUrl(url, { onStep, signal }) {
+  const response = await send("/api/scan", {
     method: "POST",
+    headers: { Accept: "text/event-stream" },
     body: { url },
+    signal,
   });
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read().catch(() => ({ done: true }));
+    if (done) throw new Error("The check stopped before it was finished. Please try again.");
+    const events = (text + value).split("\n\n");
+    text = events.pop(); // the start of an event that is still arriving
+    for (const event of events) {
+      const data = JSON.parse(event.slice("data: ".length));
+      if (data.report) return data.report;
+      onStep(data);
+    }
+  }
 }
 
 export function getReport(id) {
@@ -108,8 +128,19 @@ export function getReport(id) {
   });
 }
 
+export function sendFeedback(id, label, comment) {
+  return call(`/api/report/${encodeURIComponent(id)}/feedback`, {
+    method: "POST",
+    body: { label, comment },
+  });
+}
+
 export function getHistory() {
   return call("/api/history", { method: "GET" });
+}
+
+export function deleteCheck(id) {
+  return call(`/api/history/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export function clearHistory() {
@@ -131,13 +162,17 @@ export function bulkScan(urls, key) {
   });
 }
 
-export function bulkCsv(urls, key) {
-  return call("/api/bulk?format=csv", {
+export async function bulkCsv(urls, key) {
+  const response = await send("/api/bulk?format=csv", {
     method: "POST",
     headers: { "X-API-Key": (key || "").trim() },
     body: { urls },
-    blob: true,
   });
+  return response.blob();
+}
+
+export function getContact() {
+  return call("/api/contact", { method: "GET" });
 }
 
 export function getModelInfo() {
