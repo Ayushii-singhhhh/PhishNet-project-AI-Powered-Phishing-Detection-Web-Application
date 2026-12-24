@@ -11,14 +11,17 @@ import ssl
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import cache, cached_property
 from urllib.parse import urljoin, urlsplit
 
 import requests
 import urllib3
+from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
 from urllib3.util.connection import create_connection
+from urllib3.util.ssl_ import create_urllib3_context
 
 ALLOWED_PORTS = {80, 443, 8080, 8443}
 MAX_BODY_BYTES = 1536 * 1024  # 1.5 MiB
@@ -133,15 +136,34 @@ class SafeHTTPSConnectionPool(urllib3.HTTPSConnectionPool):
     ConnectionCls = SafeHTTPSConnection
 
 
+# Reading the list of trusted certificates took more processor time than the rest of a
+# request, so it is read once and shared. Every connection is still verified against it.
+@cache
+def _fetch_context() -> ssl.SSLContext:
+    context = create_urllib3_context()
+    context.load_verify_locations(requests.certs.where())
+    return context
+
+
+@cache
+def _system_context() -> ssl.SSLContext:
+    return ssl.create_default_context()
+
+
 class SafeHTTPAdapter(HTTPAdapter):
     """Requests HTTPAdapter enforcing DNS-rebinding-safe connection pools."""
 
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        pool_kwargs["ssl_context"] = _fetch_context()
         super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
         self.poolmanager.pool_classes_by_scheme = {
             "http": SafeHTTPConnectionPool,
             "https": SafeHTTPSConnectionPool,
         }
+
+    def cert_verify(self, conn, url, verify, cert):
+        super().cert_verify(conn, url, verify, cert)
+        conn.ca_certs = None  # the shared context already has them
 
 
 def make_safe_session() -> requests.Session:
@@ -163,6 +185,11 @@ class FetchResult:
     status: int | None
     html: str
     redirects: list[str] = field(default_factory=list)
+
+    @cached_property
+    def soup(self) -> BeautifulSoup:
+        """The parsed page. Parsing a big page is slow, so it is done once."""
+        return BeautifulSoup(self.html, "lxml")
 
 
 def _find_unsafe_target(exc: BaseException) -> UnsafeTarget | None:
@@ -425,7 +452,7 @@ def tls_info(host: str, port: int = 443, timeout: float = 5) -> dict:
         result["error"] = str(exc)
         return result
 
-    ctx = ssl.create_default_context()
+    ctx = _system_context()
     try:
         with socket.create_connection((ip, port), timeout=timeout) as sock:
             with ctx.wrap_socket(sock, server_hostname=host) as ssock:

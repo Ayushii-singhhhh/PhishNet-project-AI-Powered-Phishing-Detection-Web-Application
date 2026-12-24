@@ -8,7 +8,6 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import tldextract
-from bs4 import BeautifulSoup
 
 FEATURES: list[str] = [
     "UsingIP",
@@ -240,7 +239,7 @@ def extract(
         final_url = getattr(fetch, "final_url", None) or url
         final_host = (urlsplit(final_url).hostname or host).lower()
         _, base_reg, _ = split_domain(final_host)
-        soup = BeautifulSoup(html, "lxml")
+        soup = fetch.soup
 
         def is_external(link: str | None) -> bool | None:
             raw = (link or "").strip()

@@ -1,12 +1,18 @@
-"""The scanner must never be usable to reach private or internal addresses."""
+"""The scanner must never reach private addresses, and must check certificates."""
 
 from __future__ import annotations
 
 import socket
+import ssl
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
 from app import netsafe
+
+CERTIFICATE = str(Path(__file__).with_name("localhost.pem"))
 
 
 @pytest.mark.parametrize(
@@ -105,3 +111,48 @@ def test_page_redirect_to_a_private_address_is_refused(monkeypatch: pytest.Monke
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
     result = netsafe.safe_fetch("https://a.com/")
     assert (result.ok, result.error, requested) == (False, "private-address", ["https://a.com/"])
+
+
+@pytest.fixture
+def https_port(monkeypatch: pytest.MonkeyPatch):
+    """A web server on this machine whose certificate names localhost and is trusted by nobody."""
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"<title>Hello</title>")
+
+        def log_message(self, *_args) -> None:
+            pass
+
+    monkeypatch.setenv("PHISHNET_ALLOW_PRIVATE", "1")
+    server = HTTPServer(("127.0.0.1", 0), Page)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(CERTIFICATE)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_port
+    server.shutdown()
+    server.server_close()
+
+
+def test_certificates_are_checked(https_port: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fetched(host: str) -> tuple[bool, str | None]:
+        result = netsafe.safe_fetch(f"https://{host}:{https_port}/")
+        return result.ok, result.error
+
+    def verified(host: str) -> tuple[bool, bool]:
+        tls = netsafe.tls_info(host, https_port)
+        return tls["reachable"], tls["verified"]
+
+    assert fetched("localhost") == (False, "tls-error")
+    assert verified("localhost") == (True, False)
+
+    trusting = ssl.create_default_context(cafile=CERTIFICATE)
+    monkeypatch.setattr(netsafe, "_fetch_context", lambda: trusting)
+    monkeypatch.setattr(netsafe, "_system_context", lambda: trusting)
+    assert fetched("localhost") == (True, None)
+    assert verified("localhost") == (True, True)
+    assert fetched("127.0.0.1") == (False, "tls-error")  # a trusted certificate for another name
+    assert verified("127.0.0.1") == (True, False)

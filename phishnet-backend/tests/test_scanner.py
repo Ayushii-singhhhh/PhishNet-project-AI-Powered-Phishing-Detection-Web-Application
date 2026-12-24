@@ -54,6 +54,11 @@ def test_short_link_takes_the_score_of_where_it_leads(scam) -> None:
     assert (good["verdict"]["id"], bad["verdict"]["id"]) == ("safe", "phishing")
 
 
+def test_short_link_that_hides_its_destination_is_not_called_safe(web) -> None:
+    assert scanner.scan("https://bit.ly/gone")["verdict"]["id"] == "unreachable"
+    assert scanner.scan("https://tinyurl.com/")["verdict"]["id"] == "safe"  # its own home page
+
+
 def test_blocklisted_address_in_the_middle_of_a_redirect(web, monkeypatch) -> None:
     monkeypatch.setattr(knowledge, "BLOCKLIST", {"evil.top"})
     web.redirects["https://example.com/"] = ["https://evil.top/x", "https://www.wikipedia.org/"]

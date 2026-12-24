@@ -773,7 +773,7 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
         fetch = _page_result(page_fut, first_until + 2)
     fetch.redirects = forwarded + fetch.redirects
 
-    info = page.inspect(fetch.html)
+    info = page.inspect(fetch)
 
     origin = _assess(
         url, fetch=fetch, tls=tls, rdap_data=rdap_data, dns_ok=dns_ok, info=info
@@ -782,6 +782,7 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
     signals = origin.signals
 
     judged = _site_of(host)
+    shortened = registrable in features.SHORTENERS or host in features.SHORTENERS
     # A link is as risky as the place it ends up, however trusted the first site is.
     destination: dict[str, Any] | None = None
     final_url = _destination_of(url, fetch)
@@ -810,7 +811,6 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
             "domain": final_site,
             "risk": target.risk,
         }
-        shortened = registrable in features.SHORTENERS or host in features.SHORTENERS
         if shortened or target.risk >= origin.risk:
             decided = target
             signals = target.signals
@@ -828,6 +828,9 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
                 site=final_site,
                 shortened=shortened,
             )
+
+    elif shortened and urlsplit(url).path.strip("/"):
+        origin.unreachable = True  # without its destination, a short link was not checked
 
     if not page_done:
         yield _page_step(fetch)

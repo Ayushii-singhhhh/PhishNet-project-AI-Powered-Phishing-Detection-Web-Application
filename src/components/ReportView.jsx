@@ -6,6 +6,7 @@ import {
   age,
   findings,
   goodSigns,
+  isDeadEnd,
   judgedSite,
   reasons,
   summary,
@@ -42,7 +43,9 @@ const VERDICTS = {
     tone: "none",
     icon: "unknown",
     headline: "We couldn't check this link",
-    status: (r) => (r.risk >= 30 ? "Site didn't answer · Some warning signs" : "Site didn't answer"),
+    status: (r) =>
+      (isDeadEnd(r) ? "Destination unknown" : "Site didn't answer") +
+      (r.risk >= 30 ? " · Some warning signs" : ""),
   },
 };
 

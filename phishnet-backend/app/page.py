@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from bs4 import BeautifulSoup
+from app.netsafe import FetchResult
 
 _SENSITIVE_RE = re.compile(
     r"\b(otp|one.?time.?(password|code)|upi|m?pin|cvv|cvc|card.?(number|no)|debit.?card|"
@@ -30,10 +30,10 @@ class PageInfo:
         return self.asks_password or self.asks_secret
 
 
-def inspect(html: str) -> PageInfo:
-    if not html:
+def inspect(fetch: FetchResult) -> PageInfo:
+    if not fetch.html:
         return PageInfo()
-    soup = BeautifulSoup(html, "lxml")
+    soup = fetch.soup
     title = soup.title.get_text(" ", strip=True)[:200] if soup.title else ""
     names = [title]
     for prop in ("og:site_name", "og:title"):

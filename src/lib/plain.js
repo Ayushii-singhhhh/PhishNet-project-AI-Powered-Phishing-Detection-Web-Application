@@ -273,10 +273,19 @@ export function sentence(clauses) {
   return `${joined[0].toUpperCase()}${joined.slice(1)}.`;
 }
 
+// A short link that did not show where it leads.
+export function isDeadEnd(report) {
+  return (
+    report.verdict?.id === "unreachable" &&
+    (report.signals || []).some((s) => s.key === "shortener")
+  );
+}
+
 export function summary(report) {
   const site = judgedSite(report);
   const why = sentence(reasons(report).map((r) => r.clause));
   const verdict = report.verdict?.id;
+  if (isDeadEnd(report)) return "We couldn't see which website this short link leads to.";
   if (verdict === "unreachable") {
     return `The website didn't answer, so we couldn't look at the page. ${why}`.trim();
   }
