@@ -24,7 +24,7 @@ def check(url: str) -> dict | None:
         # Everyday words and near-misses that are not brands
         "start-ups.com", "pop-ups.in", "air-india.com", "visa-consultants.in", "apple-orchard.com",
         "chase-creek-farm.com", "tomato.com", "finance.com", "switch.com", "pcloud.com",
-        "revolt.tv", "wikimedia.org", "example.com/pineapple-recipe",
+        "revolt.tv", "wikimedia.org", "example.com/pineapple-recipe", "ebay.nl", "google.nl",
     ],
 )
 def test_real_sites_are_not_flagged(url: str) -> None:
@@ -52,6 +52,9 @@ def test_real_sites_are_not_flagged(url: str) -> None:
         ("paypal.xyz", "PayPal"),
         ("paypal-login.github.io", "PayPal"),
         ("hdfc-kyc.vercel.app", "HDFC Bank"),
+        ("facebooklogin21.blogspot.com", "Facebook"),
+        ("facebookloginreview.blogspot.com", "Facebook"),
+        ("xn--pypal-4ve.com", "PayPal"),  # Cyrillic a
     ],
 )
 def test_lookalikes_are_flagged(url: str, brand: str) -> None:
@@ -66,7 +69,7 @@ def test_typosquat_is_flagged() -> None:
 
 
 def test_same_name_on_ordinary_suffix_is_a_weak_signal() -> None:
-    hit = check("google.co.za")
+    hit = check("paypal.co.za")
     assert hit is not None and hit["kind"] == "same-name"
 
 
@@ -112,3 +115,46 @@ def test_shared_hosts(host: str, shared: bool) -> None:
 )
 def test_redirector_targets(url: str, target: str | None) -> None:
     assert knowledge.redirector_target(url) == target
+
+
+def test_brand_inside_an_invented_name_is_a_medium_signal() -> None:
+    hit = check("coinbaseguard.com")
+    assert hit is not None and hit["kind"] == "contains"
+
+
+def claims(title: str, host: str = "some-site.com", sensitive: bool = False) -> str | None:
+    registrable = features.split_domain(host)[1]
+    brand = knowledge.page_brand((title,), host, registrable, sensitive)
+    return brand.name if brand else None
+
+
+@pytest.mark.parametrize(
+    ("title", "brand"),
+    [
+        ("Instagram Login", "Instagram"),
+        ("Sign in to your Microsoft account", "Microsoft"),
+        ("PayPal", "PayPal"),
+        ("KuC\u014din Login", "KuCoin"),
+        ("Meta for Business | Page Appeal", "Facebook"),
+    ],
+)
+def test_page_that_claims_to_be_a_brand(title: str, brand: str) -> None:
+    assert claims(title) == brand
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "How to close a PayPal account",
+        "Attention Required! | Cloudflare",
+        "Apple pie recipes",
+        "\u0427\u0442\u043e \u0442\u0430\u043a\u043e\u0435 Facebook",
+        "",
+    ],
+)
+def test_page_that_only_mentions_a_brand(title: str) -> None:
+    assert claims(title) is None
+
+
+def test_a_brands_own_page_is_not_a_false_claim() -> None:
+    assert claims("PayPal Login", "www.paypal.com", sensitive=True) is None

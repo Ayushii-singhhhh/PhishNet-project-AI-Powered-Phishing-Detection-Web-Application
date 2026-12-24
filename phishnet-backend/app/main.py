@@ -5,7 +5,6 @@ from __future__ import annotations
 import csv
 import io
 import ipaddress
-import json
 import logging
 import os
 import re
@@ -23,13 +22,12 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app import db, scanner
+from app import db, feeds, scanner
 
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _REPORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 
 _BASE_DIR = Path(__file__).resolve().parent.parent
-_METRICS_PATH = _BASE_DIR / "models" / "metrics.json"
 _DEFAULT_STATIC_DIR = _BASE_DIR.parent / "dist"
 
 _log = logging.getLogger("phishnet")
@@ -168,8 +166,10 @@ def _valid_client_id(raw: str | None) -> str:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
-    scanner._get_ensemble()
+    scanner.get_model()
+    feeds.start()
     yield
+    feeds.stop()
 
 
 app = FastAPI(
@@ -339,9 +339,7 @@ def check_pro_key(x_api_key: str | None = Header(default=None)) -> dict[str, boo
 
 @app.get("/api/model-info")
 def model_info() -> dict[str, Any]:
-    if not _METRICS_PATH.is_file():
-        raise HTTPException(status_code=404, detail="Model metrics not found.")
-    return json.loads(_METRICS_PATH.read_text(encoding="utf-8"))
+    return scanner.get_model().card
 
 
 @app.get("/robots.txt", response_class=PlainTextResponse)

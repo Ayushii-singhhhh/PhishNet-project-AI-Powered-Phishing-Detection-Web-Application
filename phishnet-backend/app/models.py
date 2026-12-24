@@ -1,59 +1,51 @@
-"""Ensemble inference for PhishNet without TensorFlow or h5py.
+"""Phishing model: one gradient-boosting classifier stored as a verified skops file.
 
-Label convention:
-    In the UCI Phishing Websites dataset (phishing.csv), ``class == 1`` means
-    LEGITIMATE and ``class == 0`` means PHISHING. Every model's positive-class
-    output ``P(class 1)`` is therefore the probability that a site is
-    legitimate, so ``P(phishing) = 1.0 - P(class 1)``.
+The model returns P(phishing) directly. Features that could not be measured are passed as
+NaN, which the trees handle natively, so nothing is guessed.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
+from typing import Any
 
-import joblib
 import numpy as np
+from skops.io import get_untrusted_types, load
+
+MODEL_DIR = Path(__file__).resolve().parent.parent / "models"
+MODEL_FILE = "phishnet-hgb.skops"
+CARD_FILE = "model_card.json"
+
+_ALLOWED_TYPES = {"sklearn.ensemble._hist_gradient_boosting.predictor.TreePredictor"}
 
 
-class Ensemble:
-    """Loads scaler, PCA, Random Forest, SVM, and plain-NumPy MLP weights."""
+class ModelIntegrityError(RuntimeError):
+    """The model file is not the one described by its card."""
 
-    def __init__(self, models_dir: Path | None = None) -> None:
-        base = models_dir or (Path(__file__).resolve().parent.parent / "models")
-        self.scaler = joblib.load(base / "scaler.pkl")
-        self.pca = joblib.load(base / "pca.pkl")
-        self.rf_model = joblib.load(base / "rf_model.pkl")
-        self.rf_model.n_jobs = 1  # starting threads costs more than scoring one row
-        self.svm_model = joblib.load(base / "svm_model.pkl")
 
-        with np.load(base / "ann_weights.npz") as weights:
-            self.k3 = np.array(weights["k3"], dtype=np.float64)
-            self.b3 = np.array(weights["b3"], dtype=np.float64)
-            self.k4 = np.array(weights["k4"], dtype=np.float64)
-            self.b4 = np.array(weights["b4"], dtype=np.float64)
-            self.k5 = np.array(weights["k5"], dtype=np.float64)
-            self.b5 = np.array(weights["b5"], dtype=np.float64)
+class PhishModel:
+    """Loads the model after checking its hash and the object types inside the file."""
 
-    def _ann_prob_legit(self, z: np.ndarray) -> float:
-        """Forward pass of the 3-layer MLP returning P(class 1 = legitimate)."""
-        h1 = np.maximum(0.0, z @ self.k3 + self.b3)
-        h2 = np.maximum(0.0, h1 @ self.k4 + self.b4)
-        logit = float(np.asarray(h2 @ self.k5 + self.b5).ravel()[0])
-        return float(1.0 / (1.0 + np.exp(-np.clip(logit, -500.0, 500.0))))
+    def __init__(self, model_dir: Path = MODEL_DIR) -> None:
+        self.card: dict[str, Any] = json.loads((model_dir / CARD_FILE).read_text(encoding="utf-8"))
+        path = model_dir / MODEL_FILE
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest != self.card["sha256"]:
+            raise ModelIntegrityError("model file does not match model_card.json")
+        types = get_untrusted_types(file=path)
+        unexpected = sorted(set(types) - _ALLOWED_TYPES)
+        if unexpected:
+            raise ModelIntegrityError(f"unexpected types in model file: {unexpected}")
+        self._model = load(path, trusted=types)
+        self.features: list[str] = self.card["features"]
+        self.version: str = self.card["version"]
 
-    def predict(self, vector: list[int]) -> dict[str, float]:
-        """Return per-model and mean phishing probabilities P(phishing) = 1 - P(class 1)."""
-        arr = np.asarray(vector, dtype=np.float64).reshape(1, -1)
-        z = self.pca.transform(self.scaler.transform(arr))
-
-        rf_phish = 1.0 - float(self.rf_model.predict_proba(z)[0, 1])
-        svm_phish = 1.0 - float(self.svm_model.predict_proba(z)[0, 1])
-        ann_phish = 1.0 - self._ann_prob_legit(z)
-        mean_phish = (rf_phish + svm_phish + ann_phish) / 3.0
-
-        return {
-            "random_forest": rf_phish,
-            "svm": svm_phish,
-            "ann": ann_phish,
-            "mean": mean_phish,
-        }
+    def phishing_probability(self, evidence: dict[str, dict[str, Any]]) -> float:
+        """Return P(phishing) from feature evidence; unmeasured features count as missing."""
+        row = [
+            evidence[name]["value"] if evidence[name]["verified"] else np.nan
+            for name in self.features
+        ]
+        return float(self._model.predict_proba(np.array([row], dtype=np.float64))[0, 1])

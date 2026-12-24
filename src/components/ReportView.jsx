@@ -107,8 +107,8 @@ export default function ReportView({ report }) {
   const verdict = report.verdict || {};
   const tone = verdictTone(verdict.id);
   const tech = report.technical || {};
-  const models = report.models || {};
-  const coverage = report.coverage || { verified: 0, total: 30 };
+  const modelScore = Math.max(0, Math.min(100, report.model?.phishing ?? 0));
+  const coverage = report.coverage || { verified: 0, total: 25 };
   const signals = report.signals || [];
 
   const formattedDate = report.created_at
@@ -237,8 +237,8 @@ export default function ReportView({ report }) {
 
         {report.unverified && report.unverified.length > 0 && (
           <p className="muted" style={{ marginTop: "16px", marginBottom: 0, fontSize: "0.92rem" }}>
-            Could not check: {report.unverified.join(", ")}. The score treats
-            these as neutral.
+            Could not check: {report.unverified.join(", ")}. The score does not
+            guess about these.
           </p>
         )}
       </section>
@@ -293,28 +293,25 @@ export default function ReportView({ report }) {
         </dl>
 
         <div style={{ marginTop: "18px" }}>
-          <h3 style={{ marginBottom: "8px" }}>Model phishing probabilities</h3>
+          <h3 style={{ marginBottom: "8px" }}>What the model thinks</h3>
           <div className="model-bars">
-            {[
-              { label: "Random Forest", val: models.random_forest ?? 0 },
-              { label: "SVM", val: models.svm ?? 0 },
-              { label: "Neural network", val: models.ann ?? 0 },
-              { label: "Average", val: models.mean ?? 0 },
-            ].map((row) => (
-              <div key={row.label} className="model-row">
-                <span>{row.label}</span>
-                <div className="model-bar-track">
-                  <div
-                    className="model-bar-fill"
-                    style={{ width: `${Math.max(0, Math.min(100, row.val))}%` }}
-                  />
-                </div>
-                <span className="mono" style={{ textAlign: "right" }}>
-                  {row.val}%
-                </span>
+            <div className="model-row">
+              <span>Phishing chance</span>
+              <div className="model-bar-track">
+                <div
+                  className="model-bar-fill"
+                  style={{ width: `${modelScore}%` }}
+                />
               </div>
-            ))}
+              <span className="mono" style={{ textAlign: "right" }}>
+                {modelScore}%
+              </span>
+            </div>
           </div>
+          <p className="muted" style={{ margin: "10px 0 0", fontSize: "0.88rem" }}>
+            The model is one part of the score. It only raises the alarm when
+            another warning sign agrees.
+          </p>
         </div>
       </details>
     </div>

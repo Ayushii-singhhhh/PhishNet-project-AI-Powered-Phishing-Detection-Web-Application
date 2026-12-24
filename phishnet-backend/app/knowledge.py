@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import csv
 import os
 import re
 import tomllib
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -33,10 +33,41 @@ FREE_HOSTS = (
     "webflow.io",
     "framer.app",
     "my.canva.site",
+    "amazonaws.com",
+    "azurewebsites.net",
+    "bolt.host",
+    "carrd.co",
+    "cloudfront.net",
+    "cpanel.site",
+    "framer.website",
+    "gitbook.io",
+    "gitlab.io",
+    "godaddysites.com",
+    "lovable.app",
+    "ngrok-free.app",
+    "nip.io",
+    "notion.site",
+    "r2.dev",
+    "replit.app",
+    "sslip.io",
+    "square.site",
+    "surge.sh",
+    "temporary.site",
+    "trycloudflare.com",
+    "typedream.app",
+    "wasmer.app",
+    "windows.net",
 )
 
 # Platforms where anyone can publish under a path (sites.google.com/view/evil).
-FREE_PATH_HOSTS = frozenset({"sites.google.com", "docs.google.com"})
+FREE_PATH_HOSTS = frozenset(
+    {
+        "sites.google.com",
+        "docs.google.com",
+        "storage.googleapis.com",
+        "firebasestorage.googleapis.com",
+    }
+)
 
 # Suffixes whose registries only accept verified organisations: RBI-regulated banks,
 # regulated finance companies and government bodies.
@@ -146,6 +177,20 @@ SCAM_CONTEXT = frozenset(KEYWORDS) | frozenset(
 # Extra words accepted when glued straight onto a distinctive brand name (hdfccard, sbionline).
 GLUED_CONTEXT = SCAM_CONTEXT | {"bank", "card", "care", "help", "online"}
 
+# Words a page title may combine with a brand name when it claims to be that brand.
+_CLAIM_WORDS = SCAM_CONTEXT | {
+    "access", "business", "center", "centre", "for", "help", "home", "in", "log", "mail", "my",
+    "of", "official", "online", "page", "pay", "sign", "site", "the", "to", "up", "verified",
+    "web", "website", "welcome", "your",
+}  # fmt: skip
+_LOGIN_WORDS = frozenset({"login", "log", "sign", "signin", "verify", "verification", "account"})
+
+# Letters from other alphabets that look like Latin ones.
+_CONFUSABLES = str.maketrans(
+    "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u04bb\u0501\u051b\u051d\u0261\u03bf\u03b1\u03bd\u03c1\u0131\u043a\u043c\u0442\u0432\u043d",
+    "aeopcyxijshdqwgoavpikmtbh",
+)
+
 _LEET_BASE = str.maketrans(
     {
         "0": "o",
@@ -168,27 +213,6 @@ def _load_curated(path: Path) -> set[str]:
         if line and not line.startswith("#"):
             domains.add(line)
     return domains
-
-
-def _load_tranco(path: Path) -> dict[str, int]:
-    if not path.is_file():
-        return {}
-    ranks: dict[str, int] = {}
-    with path.open("r", encoding="utf-8", newline="") as f:
-        reader = csv.reader(f)
-        for row in reader:
-            if len(row) < 2:
-                continue
-            try:
-                rank = int(row[0].strip())
-            except ValueError:
-                continue
-            if rank > 1_000_000:
-                continue
-            domain = row[1].strip().lower()
-            if domain:
-                ranks[domain] = rank
-    return ranks
 
 
 def _load_blocklist(path: Path) -> set[str]:
@@ -220,6 +244,8 @@ class Brand:
     generic: bool = False
     typos: bool = True
     not_typos: frozenset[str] = frozenset()
+    page_names: tuple[str, ...] = ()
+    on_error_pages: bool = False
 
 
 def _load_brands(path: Path, curated: set[str]) -> dict[str, Brand]:
@@ -235,6 +261,8 @@ def _load_brands(path: Path, curated: set[str]) -> dict[str, Brand]:
             generic=entry.get("generic", False),
             typos=entry.get("typos", True),
             not_typos=frozenset(entry.get("not_typos", ())),
+            page_names=tuple(entry.get("page_names", ())),
+            on_error_pages=entry.get("on_error_pages", False),
         )
 
     covered = {d for b in brands.values() for d in b.official}
@@ -247,28 +275,21 @@ def _load_brands(path: Path, curated: set[str]) -> dict[str, Brand]:
 
 
 CURATED: set[str] = _load_curated(DATA_DIR / "top_domains.txt")
-TRANCO: dict[str, int] = _load_tranco(
-    Path(os.environ["TRANCO_FILE"]) if os.environ.get("TRANCO_FILE") else DATA_DIR / "tranco.csv"
-)
 BLOCKLIST: set[str] = _load_blocklist(
     Path(os.environ["BLOCKLIST_FILE"])
     if os.environ.get("BLOCKLIST_FILE")
     else DATA_DIR / "blocklist.txt"
 )
+COUNTRY_SITES: set[str] = _load_curated(DATA_DIR / "brand_country_sites.txt")
 BRANDS: dict[str, Brand] = _load_brands(DATA_DIR / "brands.toml", CURATED)
 BRAND_BY_TOKEN: dict[str, Brand] = {t: b for b in BRANDS.values() for t in b.tokens}
 OFFICIAL: set[str] = CURATED | {d for b in BRANDS.values() for d in b.official}
 
 
-def popularity(registrable: str) -> dict[str, bool | int | None]:
-    """Return popularity and list-availability metadata for a registrable domain."""
+def popularity(registrable: str) -> dict[str, bool]:
+    """Return whether a registrable domain is a well-known or official brand site."""
     reg = (registrable or "").strip().lower()
-    return {
-        "known": reg in OFFICIAL and reg not in FREE_HOSTS,
-        "rank": TRANCO.get(reg),
-        "list_loaded": bool(TRANCO),
-        "blocklist_loaded": bool(BLOCKLIST),
-    }
+    return {"known": reg in OFFICIAL and reg not in FREE_HOSTS}
 
 
 def is_blocked(host: str, registrable: str) -> bool:
@@ -321,6 +342,15 @@ def is_shared_host(host: str) -> bool:
     return any(h.endswith(f".{fh}") and h != f"www.{fh}" for fh in FREE_HOSTS)
 
 
+def _is_genuine(registrable: str) -> bool:
+    """Return True for domains that may use a brand's name."""
+    return (
+        registrable in OFFICIAL
+        or registrable in COUNTRY_SITES
+        or f".{registrable}".endswith(RESTRICTED_SUFFIXES)
+    )
+
+
 def same_owner(domain_a: str, domain_b: str) -> bool:
     """Return True if both registrable domains officially belong to one brand."""
     return any(domain_a in b.official and domain_b in b.official for b in BRANDS.values())
@@ -339,6 +369,50 @@ def redirector_target(url: str) -> str | None:
             target = query.get(param, [""])[0].strip()
             if target.lower().startswith(("http://", "https://")):
                 return target
+    return None
+
+
+def _plain(text: str) -> str:
+    """Remove accents: kucōin -> kucoin."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+
+
+def readable_label(label: str) -> str:
+    """Decode a punycode label and replace look-alike letters: xn--pypal-4ve -> paypal."""
+    if not label.startswith("xn--"):
+        return label
+    try:
+        decoded = label.encode("ascii").decode("idna")
+    except UnicodeError:
+        return label
+    return _plain(decoded.lower().translate(_CONFUSABLES))
+
+
+def page_brand(
+    names: tuple[str, ...], host: str, registrable: str, sensitive: bool
+) -> Brand | None:
+    """Return the brand a page's title claims to be, when the site is not that brand's.
+
+    "Instagram Login" or "Sign in to your Microsoft account" is a claim; an article titled
+    "How to close a PayPal account" is not. sensitive means the page asks for secrets.
+    """
+    reg = registrable.lower()
+    if not is_shared_host(host) and _is_genuine(reg):
+        return None
+    for name in names:
+        text = _plain(name.lower())
+        for brand in BRANDS.values():
+            if any(text.startswith(p) or f"| {p}" in text for p in brand.page_names):
+                return brand
+        for segment in re.split(r"\s+[-\u2013\u2014]\s+|[|:\u00b7\u2022]", text):
+            words = re.findall(r"\w+", segment)
+            for word in words:
+                brand = BRAND_BY_TOKEN.get(word)
+                if brand is None or brand.on_error_pages or not (set(words) - {word}) <= _CLAIM_WORDS:
+                    continue
+                everyday = brand.generic or len(word) < 4
+                if not everyday or (sensitive and _LOGIN_WORDS & set(words)):
+                    return brand
     return None
 
 
@@ -374,7 +448,11 @@ def _token_brand(token: str, host_has_context: bool) -> tuple[Brand, str] | None
         if name not in token:
             continue
         vocabulary = SCAM_CONTEXT if candidate.generic or len(name) < 4 else GLUED_CONTEXT
+        distinctive = not candidate.generic and len(name) >= 4
+        if distinctive and token.rstrip("0123456789") == name != token:
+            return candidate, name  # facebook17
         for rest in (token.removeprefix(name), token.removesuffix(name)):
+            rest = rest.rstrip("0123456789")
             if rest and rest != token and _made_of(rest, vocabulary):
                 return candidate, name
     return None
@@ -390,13 +468,15 @@ def brand_check(
     """Detect brand impersonation in a hostname, or a brand name used in the URL path.
 
     kind is "lookalike" or "typosquat" (strong), "same-name" (the brand's exact name on a
-    suffix it is not known to use, which is often a genuine country site) or "path" (weak).
+    suffix it is not known to use, which is often a genuine country site), "contains" (medium:
+    the name is part of an invented word) or "path" (weak).
     """
     reg = (registrable or "").strip().lower()
-    label = (label or "").lower()
-    subs = [s.lower() for s in sub_labels or ()]
+    disguised = (label or "").lower().startswith("xn--")
+    label = readable_label((label or "").lower())
+    subs = [readable_label(s.lower()) for s in sub_labels or ()]
     shared = is_shared_host(host)
-    if not shared and (reg in OFFICIAL or f".{reg}".endswith(RESTRICTED_SUFFIXES)):
+    if not shared and _is_genuine(reg):
         return None
 
     parts = [("subdomain", s) for s in subs]
@@ -415,6 +495,8 @@ def brand_check(
     if same:
         risky = reg.rsplit(".", 1)[-1] in RISKY_TLDS
         everyday = same.generic or len(label) < 4
+        if disguised:  # spelled with another alphabet's look-alike letters
+            return _hit(same, label, "lookalike", "domain")
         if risky:
             return _hit(same, label, "same-name" if everyday else "lookalike", "domain")
         if not everyday:
@@ -433,7 +515,20 @@ def brand_check(
                 if found:
                     return _hit(*found, "lookalike", where)
 
-    # 4. One letter away from a brand name of 6 letters or more
+    # 4. A distinctive brand name at either end of an invented word (coinbaseguard)
+    for where, part in parts:
+        for token in _tokens(part):
+            for name, brand in BRAND_BY_TOKEN.items():
+                if (
+                    len(name) >= 6
+                    and token != name
+                    and not brand.generic
+                    and token not in brand.not_typos
+                    and (token.startswith(name) or token.endswith(name))
+                ):
+                    return _hit(brand, name, "lookalike" if shared else "contains", where)
+
+    # 5. One letter away from a brand name of 6 letters or more
     for variant in () if shared else _leetspeak_variants(label):
         flat = "".join(_tokens(variant))
         for token, brand in sorted(BRAND_BY_TOKEN.items()):
@@ -446,7 +541,7 @@ def brand_check(
             ):
                 return _hit(brand, token, "typosquat", "domain")
 
-    # 5. Weak signal: brand name as a whole word in the URL path
+    # 6. Weak signal: brand name as a whole word in the URL path
     for variant in _leetspeak_variants(path or ""):
         for token in _tokens(variant):
             brand = BRAND_BY_TOKEN.get(token)

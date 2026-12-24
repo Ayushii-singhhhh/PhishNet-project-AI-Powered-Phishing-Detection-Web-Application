@@ -4,7 +4,7 @@
 
 Paste any URL to see its risk score, where it really goes, and why it looks safe or suspicious.
 
-PhishNet is a public phishing-link inspection web app. Paste any URL to inspect its domain anatomy, DNS/RDAP registration age, TLS certificate, and HTML structure without executing untrusted JavaScript, then combine those signals with a three-model machine-learning ensemble to produce a probabilistic risk score (0–100) and plain-English findings.
+PhishNet is a public phishing-link inspection web app. Paste any URL to inspect its domain anatomy, DNS/RDAP registration age, TLS certificate, and HTML structure without executing untrusted JavaScript, then combine those signals with public scam lists and a machine-learning model to produce a probabilistic risk score (0–100) and plain-English findings.
 
 > PhishNet provides **probabilistic risk estimates**, not guarantees. It cannot prove that a website is safe or that it is a scam.
 
@@ -62,6 +62,7 @@ pytest -m live    # scans about 40 real sites; all must score under 30
 | `FREE_SCANS_PER_MINUTE` | `8` | Sliding-window per-IP rate limit on `POST /api/scan`. |
 | `BULK_MAX_URLS` | `50` | Maximum number of URLs allowed in a single `POST /api/bulk` request. |
 | `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed CORS origins (`http://localhost:5173` is also included). |
+| `PHISHNET_FEEDS` | `"1"` | Set to `"0"` to turn off the scam-list downloads. |
 | `STATIC_DIR` | `../../dist` (relative to `app/main.py`) | Directory containing the built React SPA (`index.html` and `assets/`). |
 
 *(For local testing against `127.0.0.1` targets, `PHISHNET_ALLOW_PRIVATE=1` disables the SSRF private-IP and port restrictions; keep it unset in production.)*
@@ -70,41 +71,36 @@ pytest -m live    # scans about 40 real sites; all must score under 30
 
 ## How Scoring Works
 
-1. **URL & Domain Anatomy**: Extracts the 9 URL-only UCI features and checks for punycode, URL shorteners, bare IP hosts, risky TLDs, free-tier hosting, and brand look-alikes / typosquatting. Brands and the domains they really own are listed in `phishnet-backend/data/brands.toml`.
-2. **Parallel Network Inspection**: Runs DNS resolution, TLS certificate inspection, RDAP domain registration lookup, and SSRF-safe HTML fetching (manual redirect validation, 1.5 MB cap, no JavaScript execution).
-3. **ML Ensemble**: Scales the 30 UCI features, projects with `PCA(16)`, and averages phishing probabilities from Random Forest, RBF SVM, and a plain-NumPy 3-layer MLP (`ann_weights.npz`, no TensorFlow).
-4. **Risk Score (0–100)**: Combines `mean_model_probability * 100` with rule-based risk points. Well-known and official brand domains are capped at `6`, except pages on platforms where anyone can publish (such as `sites.google.com`); blocklisted domains score `100`. If a link leads to a different site, the destination is scored too and the higher risk wins; a shortened link takes the score of where it leads. Verdicts map to `Looks safe` (`0–29`), `Suspicious` (`30–59`), `Likely phishing` (`60–100`), or `Could not reach this site` when unreachable with risk `< 60`.
+1. **Scam lists**: Links reported to [OpenPhish](https://openphish.com/) or [phishunt](https://phishunt.io/) score `100`. The lists refresh hourly in memory.
+2. **URL & brand checks**: Look-alike and misspelled brand names, look-alike letters from other alphabets, raw IP addresses, shorteners, risky endings and free hosting. Brands and the domains they own are in `phishnet-backend/data/brands.toml`.
+3. **Network checks**: DNS, TLS certificate, domain age (RDAP) and an SSRF-safe page fetch run in parallel within about 10 seconds. JavaScript is never run. Pages are checked for a brand's name on someone else's site, and password, OTP or card fields. Redirects written into the page are followed.
+4. **Model**: One gradient-boosting model estimates the phishing probability from 15 features. Anything not measured is passed as missing, never guessed.
+5. **Risk score (0-100)**: `100 x probability + rule points` (rules add at most 60). Without at least one real warning sign the model counts for at most 25. Official brand sites are capped at 6, except pages where anyone can publish (such as `sites.google.com`). If a link leads to a different site, the destination is scored too and the higher risk wins; a shortened link takes the score of where it leads. Verdicts: `Looks safe` (0-29), `Suspicious` (30-59), `Likely phishing` (60-100), or `Could not reach this site`.
 
 ### Label Convention
 
-In `phishnet-backend/phishing.csv` (the UCI Phishing Websites dataset), **`class = 1` means LEGITIMATE** and **`class = 0` means PHISHING**. Every model's positive-class output `P(class 1)` is the legitimacy probability, so everywhere in the codebase:
-
-```text
-P(phishing) = 1 - P(class 1)
-```
+In `phishnet-backend/phishing.csv` (the UCI Phishing Websites dataset), **`class = 1` means LEGITIMATE** and **`class = 0` means PHISHING**. `train_models.py` flips this once, on loading, so everywhere else `1` means phishing.
 
 ---
 
 ## Honest Model Accuracy
 
-Precision and recall are for **phishing**: recall is the share of phishing sites caught.
+One gradient-boosting model, measured by `phishnet-backend/train_models.py` on held-out rows (5,721 unique samples: 4,576 train / 1,145 test). Precision and recall are for **phishing**: recall is the share of phishing sites caught.
 
-Measured by `phishnet-backend/train_models.py` after dropping `Index`, exact duplicates, and contradictory duplicates (`5,721` unique samples total: `4,576` train / `1,145` test, stratified 80/20 split):
-
-| Model | Accuracy | Precision | Recall | F1 | AUC |
+| Test | Accuracy | Precision | Recall | F1 | AUC |
 | --- | --- | --- | --- | --- | --- |
-| Random Forest | 92.40% | 93.60% | 91.54% | 92.56% | 0.9750 |
-| SVM | 93.28% | 94.31% | 92.55% | 93.42% | 0.9812 |
-| ANN (MLP) | 92.66% | 93.78% | 91.88% | 92.82% | 0.9803 |
-| Ensemble (average) | 92.93% | 93.81% | 92.39% | 93.09% | 0.9819 |
+| All features measured | 94.67% | 96.17% | 93.40% | 94.76% | 0.9902 |
+| Page does not load | 90.92% | 93.87% | 88.16% | 90.92% | 0.9591 |
 
-Splitting the raw dataset randomly before de-duplicating leaks identical rows between train and test and artificially inflates accuracy (such as earlier `95.88%` figures). See `phishnet-backend/evaluate_honest.py` for the standalone check.
+**These figures flatter every model trained on this dataset.** It dates from 2015 and phishing has changed: on live links the model alone catches far fewer. That is why scam lists and brand rules do much of the work, and why the model cannot raise the alarm without another warning sign.
+
+The model file is stored with `skops` instead of pickle, and the app refuses to start if its SHA-256 does not match `models/model_card.json`.
 
 ---
 
 ## Known Limitations
 
-- **Retired third-party signals**: The original UCI dataset relied on Alexa, Google PageRank, and Google Index counts, which are retired. PhishNet uses a curated well-known domain list (plus optional Tranco / blocklist files) and marks unmeasured signals as neutral/unverified rather than guessing.
+- **New scams**: A scam that is not on a list yet, copies a brand PhishNet does not know and sits on an older domain can still look safe.
 - **New legitimate sites**: Newly registered domains or newly issued TLS certificates may score as `Suspicious` because attackers frequently use fresh infrastructure.
 - **Ephemeral SQLite on free hosting**: By default, scan history and `/r/:id` reports are stored in `phishnet-backend/data/phishnet.db`. On free hosting tiers with ephemeral filesystems, stored reports reset on redeploy or container restart.
 

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
-from app import knowledge, scanner
+from app import feeds, knowledge, netsafe, scanner
 
 SCAM = "https://paypal-login.top/signin"
-LOGIN_PAGE = "<form action='#'><input type='password'></form>"
+LOGIN_PAGE = "<title>PayPal</title><form action='#'><input type='password'></form>"
 
 
 def keys(report: dict) -> set[str]:
@@ -100,3 +102,68 @@ def test_non_web_links_get_a_clear_message(url: str) -> None:
 
 def test_address_with_port_and_no_scheme_is_accepted() -> None:
     assert scanner.normalize("example.com:8080/a") == "https://example.com:8080/a"
+
+
+def test_reported_link_is_phishing_whatever_it_looks_like(web, monkeypatch) -> None:
+    index = feeds.build_index(["https://quiet-site.com/hidden/page?x=1"], "OpenPhish")
+    monkeypatch.setattr(feeds, "_by_source", {"OpenPhish": index})
+    report = scanner.scan("http://www.quiet-site.com/hidden/page/")
+    assert (report["risk"], report["verdict"]["id"]) == (100, "phishing")
+    assert any("OpenPhish" in s["title"] for s in report["signals"])
+    assert "reported_elsewhere" in keys(scanner.scan("https://quiet-site.com/other"))
+
+
+def test_warning_page_from_the_hosting_company(web) -> None:
+    web.pages["https://abc.pages.dev/"] = "<title>Suspected phishing site | Cloudflare</title>"
+    assert "host_warning" in keys(scanner.scan("https://abc.pages.dev/"))
+
+
+def test_fake_brand_page_on_free_hosting_is_phishing(web) -> None:
+    web.pages["https://abc123.pages.dev/"] = "<title>Facebook</title>"
+    assert scanner.scan("https://abc123.pages.dev/")["verdict"]["id"] == "phishing"
+
+
+def test_otp_form_on_a_new_site(web) -> None:
+    web.pages["https://new-shop.com/"] = "<form><input name='upi_pin'></form>"
+    web.ages["new-shop.com"] = {"found": True, "age_days": 5, "expires_in_days": 360}
+    assert "password_young_domain" in keys(scanner.scan("https://new-shop.com/"))
+
+
+def test_model_alone_cannot_raise_the_alarm(web, monkeypatch) -> None:
+    monkeypatch.setattr(scanner.get_model(), "phishing_probability", lambda evidence: 0.99)
+    assert scanner.scan("https://ordinary-business.com/")["risk"] == 25
+
+
+def test_a_fairly_young_domain_does_not_back_up_the_model(web, monkeypatch) -> None:
+    monkeypatch.setattr(scanner.get_model(), "phishing_probability", lambda evidence: 0.99)
+    web.ages["ordinary-business.com"] = {"found": True, "age_days": 60, "expires_in_days": 305}
+    report = scanner.scan("https://ordinary-business.com/")
+    assert "domain_new" in keys(report) and report["verdict"]["id"] != "phishing"
+
+
+def test_strongest_reason_comes_first(scam) -> None:
+    points = [s["points"] for s in scanner.scan(SCAM)["signals"] if s["level"] == "bad"]
+    assert points[0] > 0 and points == sorted(points, reverse=True)
+
+
+def test_fully_non_english_address_is_ordinary(web) -> None:
+    report = scanner.scan("https://xn--d1aqf.xn--p1ai/")
+    assert report["verdict"]["id"] == "safe" and "punycode" not in keys(report)
+
+
+def test_non_english_input_is_converted() -> None:
+    assert scanner.normalize("https://m\u00fcnchen.de/x") == "https://xn--mnchen-3ya.de/x"
+
+
+def test_slow_site_does_not_hold_up_the_scan(web, monkeypatch) -> None:
+    monkeypatch.setattr(scanner, "_SCAN_BUDGET_SECONDS", 0.5)
+
+    def slow(url, **_kwargs):
+        time.sleep(1.5)
+        return netsafe.FetchResult(True, None, url, 200, "late", [])
+
+    monkeypatch.setattr(netsafe, "safe_fetch", slow)
+    started = time.monotonic()
+    report = scanner.scan("https://example.com/")
+    assert time.monotonic() - started < 1.2
+    assert report["features"]["Favicon"]["verified"] is False

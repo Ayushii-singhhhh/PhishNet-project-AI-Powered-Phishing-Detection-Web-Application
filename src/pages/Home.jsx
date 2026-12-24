@@ -39,7 +39,7 @@ export default function Home() {
         <article className="info-card">
           <h3>An estimate, with the reasons shown</h3>
           <p>
-            PhishNet combines three ML models with security rules and shows every
+            PhishNet combines scam lists, a machine-learning model and security rules, and shows every
             finding so you can judge for yourself.{" "}
             <Link to="/about">How PhishNet works</Link>.
           </p>

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app import netsafe, rdap, scanner
+from app import feeds, netsafe, rdap, scanner
 
 GOOD_TLS = {"reachable": True, "verified": True, "issuer": "Test CA", "age_days": 60, "error": None}
 OLD_DOMAIN = {"found": True, "age_days": 4000, "expires_in_days": 700}
@@ -42,5 +42,7 @@ def web(monkeypatch: pytest.MonkeyPatch) -> FakeWeb:
     monkeypatch.setattr(netsafe, "tls_info", lambda host, port=443: dict(GOOD_TLS))
     monkeypatch.setattr(netsafe, "safe_fetch", fake.fetch)
     monkeypatch.setattr(rdap, "lookup", fake.lookup)
-    scanner._get_ensemble()
+    monkeypatch.setattr(feeds, "_by_source", {})
+    monkeypatch.setenv("PHISHNET_FEEDS", "0")
+    scanner.get_model()
     return fake

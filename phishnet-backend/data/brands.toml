@@ -6,6 +6,9 @@
 #           impersonation next to a scam word such as "login" or "kyc". Names shorter than
 #           4 letters (sbi, ups) always work this way.
 # typos     Set to false when one-letter variations are mostly unrelated words.
+# page_names Titles that only this brand's own pages use.
+# on_error_pages  The company's name appears in block pages it shows for other people's sites,
+#           so its name in a page title means nothing.
 # not_typos Real words that are one letter away from the brand name.
 #
 # Domains in top_domains.txt that are not listed here become brands automatically.
@@ -73,10 +76,10 @@ official = ["youtube.com", "youtu.be", "youtube-nocookie.com"]
 
 [brand.microsoft]
 name = "Microsoft"
-tokens = ["microsoft", "office365", "microsoftonline"]
+tokens = ["microsoft", "office365", "microsoftonline", "hotmail", "onedrive", "sharepoint"]
 official = [
   "microsoft.com", "live.com", "outlook.com", "office.com", "office365.com", "microsoftonline.com",
-  "microsoft365.com", "windows.com", "bing.com", "msn.com", "azure.com",
+  "microsoft365.com", "hotmail.com", "onedrive.com", "sharepoint.com", "windows.com", "bing.com", "msn.com", "azure.com",
 ]
 
 [brand.outlook]
@@ -88,6 +91,15 @@ official = ["outlook.com"]
 name = "Apple"
 generic = true
 official = ["apple.com", "apple.co.uk", "icloud.com", "apple.co"]
+
+[brand.appleid]
+name = "Apple"
+official = ["apple.com"]
+
+[brand.cloudflare]
+name = "Cloudflare"
+official = ["cloudflare.com", "cloudflare.net", "one.one"]
+on_error_pages = true
 
 [brand.icloud]
 name = "iCloud"
@@ -105,6 +117,7 @@ official = [
 [brand.facebook]
 name = "Facebook"
 official = ["facebook.com", "fb.com", "fb.me", "messenger.com", "meta.com"]
+page_names = ["meta for business", "meta verified", "meta business", "meta business support"]
 
 [brand.instagram]
 name = "Instagram"
@@ -162,6 +175,7 @@ official = ["yahoo.com", "yahoo.co.jp"]
 
 [brand.openai]
 name = "OpenAI"
+tokens = ["openai", "chatgpt"]
 official = ["openai.com", "chatgpt.com"]
 not_typos = ["openair"]
 
@@ -294,3 +308,82 @@ official = ["ups.com"]
 [brand.dhl]
 name = "DHL"
 official = ["dhl.com", "dhl.de"]
+
+# --- Often copied, mostly outside India -----------------------------------------------------
+[brand.ebay]
+name = "eBay"
+official = ["ebay.com", "ebay.co.uk", "ebay.de", "ebay.nl", "ebay.fr", "ebay.it", "ebay.ca", "ebay.com.au"]
+
+[brand.santander]
+name = "Santander"
+official = ["santander.com", "santander.co.uk", "santander.com.br", "bancosantander.es"]
+
+[brand.bbva]
+name = "BBVA"
+official = ["bbva.com", "bbva.es", "bbva.mx"]
+
+[brand.itau]
+name = "Itaú"
+official = ["itau.com.br"]
+
+[brand.scotiabank]
+name = "Scotiabank"
+official = ["scotiabank.com"]
+
+[brand.shopee]
+name = "Shopee"
+official = ["shopee.com", "shopee.co.id", "shopee.sg", "shopee.com.my", "shopee.vn", "shopee.ph", "shopee.co.th", "shopee.com.br"]
+
+[brand.kucoin]
+name = "KuCoin"
+official = ["kucoin.com"]
+
+[brand.uniswap]
+name = "Uniswap"
+official = ["uniswap.org"]
+
+[brand.opensea]
+name = "OpenSea"
+official = ["opensea.io"]
+
+[brand.trustwallet]
+name = "Trust Wallet"
+official = ["trustwallet.com"]
+
+[brand.docusign]
+name = "Docusign"
+official = ["docusign.com", "docusign.net"]
+
+[brand.wetransfer]
+name = "WeTransfer"
+official = ["wetransfer.com", "we.tl"]
+
+[brand.steam]
+name = "Steam"
+tokens = ["steam", "steamcommunity", "steampowered"]
+generic = true
+official = ["steampowered.com", "steamcommunity.com"]
+
+[brand.disneyplus]
+name = "Disney+"
+official = ["disneyplus.com"]
+
+[brand.xfinity]
+name = "Xfinity"
+official = ["xfinity.com"]
+
+[brand.dpd]
+name = "DPD"
+official = ["dpd.com", "dpd.co.uk", "dpd.de"]
+
+[brand.cashapp]
+name = "Cash App"
+official = ["cash.app"]
+
+[brand.bradesco]
+name = "Bradesco"
+official = ["bradesco.com.br", "banco.bradesco"]
+
+[brand.vinted]
+name = "Vinted"
+official = ["vinted.com", "vinted.co.uk", "vinted.fr", "vinted.de"]

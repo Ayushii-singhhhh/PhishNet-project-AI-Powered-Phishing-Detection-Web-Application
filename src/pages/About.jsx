@@ -66,11 +66,12 @@ export default function About() {
           <li className="step-item">
             <span className="step-num">3</span>
             <div className="step-body">
-              <h3>Ask three models</h3>
+              <h3>Check scam lists and ask the model</h3>
               <p>
-                30 UCI Phishing Websites features are scaled, projected with
-                PCA, and scored by a Random Forest, an RBF SVM, and a neural
-                network (MLP).
+                Links already reported to OpenPhish or phishunt are flagged at
+                once. For the rest, a gradient-boosting model trained on the UCI
+                Phishing Websites data estimates the risk. Anything that could
+                not be measured is left out, never guessed.
               </p>
             </div>
           </li>
@@ -80,9 +81,10 @@ export default function About() {
             <div className="step-body">
               <h3>Combine with rules</h3>
               <p>
-                The mean model probability is combined with transparent
-                rule-based risk points (such as impersonated brands, brand-new
-                domains, or password forms without HTTPS) into a 0–100 score.
+                The model&apos;s estimate is combined with rules you can see in
+                the report, such as copied brands, brand-new domains, or pages
+                asking for a password, into a 0–100 score. The model cannot raise
+                the alarm unless another warning sign agrees.
               </p>
             </div>
           </li>
@@ -129,11 +131,10 @@ export default function About() {
         )}
 
         <p className="muted" style={{ marginBottom: 0 }}>
-          Why ~92–93% instead of 95.88%? The raw UCI dataset contains thousands
-          of duplicate rows. Splitting randomly before de-duplicating leaks
-          identical rows into the test set and inflates accuracy. Even with clean
-          evaluation, real-world phishing tactics drift over time, so treat every
-          score as a probabilistic estimate rather than a guarantee.
+          These figures come from a 2015 dataset with duplicates removed, and
+          phishing has changed since then. On live scam links the detection rate
+          is lower, which is why PhishNet also uses scam lists and brand checks.
+          Treat every score as an estimate, not a guarantee.
         </p>
       </section>
 

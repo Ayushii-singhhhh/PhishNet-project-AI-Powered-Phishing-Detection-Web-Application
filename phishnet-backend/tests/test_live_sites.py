@@ -20,7 +20,7 @@ finance.yahoo.com gitlab.gnome.org itch.io about.me crates.io
 
 @pytest.mark.live
 def test_real_sites_score_under_30() -> None:
-    scanner._get_ensemble()
+    scanner.get_model()
     with ThreadPoolExecutor(8) as pool:
         reports = list(pool.map(scanner.scan, (f"https://{site}" for site in REAL_SITES)))
     wrong = {

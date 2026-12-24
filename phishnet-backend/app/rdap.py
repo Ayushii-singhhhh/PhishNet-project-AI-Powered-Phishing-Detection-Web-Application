@@ -74,6 +74,11 @@ def _get_rdap_base(tld: str) -> str:
         return _bootstrap_map.get(tld, FALLBACK_RDAP_BASE)
 
 
+def warm_up() -> None:
+    """Load the registry list ahead of the first scan."""
+    _get_rdap_base("com")
+
+
 def _unknown_result() -> dict[str, bool | int | None]:
     return {"found": None, "age_days": None, "expires_in_days": None}
 

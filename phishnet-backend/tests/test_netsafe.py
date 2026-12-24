@@ -59,3 +59,49 @@ def test_dns_rebinding_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
     result = netsafe.safe_fetch("http://rebind.example/")
     assert (result.ok, result.error) == (False, "private-address")
+
+
+BASE = "https://a.com/start"
+
+
+@pytest.mark.parametrize(
+    ("html", "target"),
+    [
+        ('<meta http-equiv="refresh" content="0; url=https://evil.top/x">', "https://evil.top/x"),
+        ("<META content='3;URL=/next?a=1&amp;b=2' http-equiv=refresh>", "https://a.com/next?a=1&b=2"),
+        ('<script>window.location.href = "https://evil.top/"</script>', "https://evil.top/"),
+        ("<script>location.replace('https://evil.top/')</script>", "https://evil.top/"),
+        ('<meta http-equiv="refresh" content="300; url=https://a.com/">', None),
+        ('<noscript><meta http-equiv="refresh" content="0; url=/nojs"></noscript>', None),
+        (f'<p>{"Real article text. " * 30}</p><script>location.href="https://b.com/"</script>', None),
+    ],
+)
+def test_page_redirect(html: str, target: str | None) -> None:
+    assert netsafe.page_redirect(html, BASE) == target
+
+
+def test_page_redirect_to_a_private_address_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Page:
+        status_code = 200
+        headers = {"Content-Type": "text/html"}
+        encoding = "utf-8"
+
+        def iter_content(self, chunk_size):
+            yield b'<meta http-equiv="refresh" content="0; url=http://169.254.169.254/latest/">'
+
+        def close(self) -> None: ...
+
+    requested = []
+
+    def get(self, url, **_kwargs):
+        requested.append(url)
+        return Page()
+
+    def resolve(host, port, *_args, **_kwargs):
+        ip = "93.184.216.34" if host == "a.com" else host
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    monkeypatch.setattr(netsafe.requests.Session, "get", get)
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    result = netsafe.safe_fetch("https://a.com/")
+    assert (result.ok, result.error, requested) == (False, "private-address", ["https://a.com/"])

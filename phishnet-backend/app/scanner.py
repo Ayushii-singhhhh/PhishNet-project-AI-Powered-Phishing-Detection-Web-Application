@@ -5,17 +5,36 @@ from __future__ import annotations
 import re
 import secrets
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from app import features, knowledge, netsafe, rdap
-from app.models import Ensemble
+from app import feeds, features, knowledge, netsafe, page, rdap
+from app.models import PhishModel
 
-_ensemble_lock = threading.Lock()
-_ensemble_instance: Ensemble | None = None
+_model_lock = threading.Lock()
+_model: PhishModel | None = None
+
+# Network checks from every scan share these threads. A check that misses the deadline is
+# reported as not measured and its thread is reused once it gives up.
+_POOL = ThreadPoolExecutor(max_workers=48, thread_name_prefix="check")
+_SCAN_BUDGET_SECONDS = 10.0
+_FIRST_SITE_SHARE = 0.7  # the rest is kept for checking where a redirect leads
+
+# Enough for several strong rules to reach "Likely phishing" (60) without the model. Lower
+# caps were measured on live phishing links and missed a third of what this one catches.
+_MAX_RULE_POINTS = 60
+
+# On its own the model flagged one in five real sites with a hyphen in their name, because of
+# how the 2015 training data was built. Without another warning sign it stays out of the
+# warning zone. Live phishing almost always shows one.
+_SUPPORTING_POINTS = 6
+# The model already sees the domain's age, so a fairly young domain is not a second opinion.
+_NOT_SUPPORT = {"domain_new"}
+_MODEL_ALONE_LIMIT = 25.0
 
 _LEVEL_ORDER = {"bad": 0, "warn": 1, "good": 2, "info": 3}
 
@@ -34,20 +53,19 @@ _PAGE_CONTENT_GROUP = {
     "UsingPopupWindow",
     "IframeRedirection",
 }
-_POPULARITY_GROUP = {
-    "WebsiteTraffic",
-    "PageRank",
-    "GoogleIndex",
-    "LinksPointingToPage",
-    "StatsReport",
-}
-
-_GOOD_FEATURE_SIGNALS = {"HTTPS", "AgeofDomain", "WebsiteTraffic"}
+_GOOD_FEATURE_SIGNALS = {"HTTPS", "AgeofDomain"}
 
 _NON_WEB_SCHEME_RE = re.compile(
     r"(javascript|vbscript|data|blob|file|about|mailto|tel|sms|intent):", re.IGNORECASE
 )
 
+_UNKNOWN_TLS: dict[str, Any] = {
+    "reachable": False,
+    "verified": False,
+    "issuer": None,
+    "age_days": None,
+    "error": "timeout",
+}
 _UNKNOWN_RDAP: dict[str, Any] = {"found": None, "age_days": None, "expires_in_days": None}
 
 # (text for -1, text for +1 or None, text for 0 or None)
@@ -77,11 +95,6 @@ FEATURE_TEXT: dict[str, tuple[str | None, str | None, str | None]] = {
     "IframeRedirection": ("Page embeds a hidden or borderless iframe", None, None),
     "AgeofDomain": ("Domain is less than 6 months old", "Domain has been registered for at least 6 months", None),
     "DNSRecording": ("Domain lacks an active DNS/RDAP registration record", None, None),
-    "WebsiteTraffic": ("Domain is absent from top-traffic rankings", "Recognized in web traffic rankings", "Moderate web traffic ranking"),
-    "PageRank": ("Low PageRank signal", None, None),
-    "GoogleIndex": ("Not confirmed in search index", None, None),
-    "LinksPointingToPage": ("Few external links pointing to this page", None, None),
-    "StatsReport": ("Domain matched a known phishing or malware blocklist", None, None),
 }
 
 
@@ -89,13 +102,13 @@ class InvalidUrl(ValueError):
     """Raised when a user-supplied URL fails validation."""
 
 
-def _get_ensemble() -> Ensemble:
-    global _ensemble_instance
-    if _ensemble_instance is None:
-        with _ensemble_lock:
-            if _ensemble_instance is None:
-                _ensemble_instance = Ensemble()
-    return _ensemble_instance
+def get_model() -> PhishModel:
+    global _model
+    if _model is None:
+        with _model_lock:
+            if _model is None:
+                _model = PhishModel()
+    return _model
 
 
 def normalize(raw: str) -> str:
@@ -126,10 +139,18 @@ def normalize(raw: str) -> str:
         raise InvalidUrl("Only http:// and https:// URLs are supported.")
 
     host = (parsed.hostname or "").strip().lower()
+    netloc = parsed.netloc
+    if not host.isascii():
+        try:
+            ascii_host = host.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise InvalidUrl("Please enter a valid domain name or IP address.") from exc
+        netloc = f"{ascii_host}:{parsed.port}" if parsed.port else ascii_host
+        host = ascii_host
     if not host or ("." not in host and not features.is_ip(host)):
         raise InvalidUrl("Please enter a valid domain name or IP address.")
 
-    return urlunsplit((scheme, parsed.netloc, parsed.path, parsed.query, ""))
+    return urlunsplit((scheme, netloc, parsed.path, parsed.query, ""))
 
 
 def display_url(url: str) -> str:
@@ -207,6 +228,14 @@ def _follow_redirector(url: str) -> list[str]:
     return hops
 
 
+def _is_reported(url: str) -> bool:
+    host = _host_of(url)
+    listed = feeds.match(url)
+    return bool(listed and listed.exact) or knowledge.is_blocked(
+        host, features.split_domain(host)[1]
+    )
+
+
 def _destination_of(url: str, fetch: netsafe.FetchResult) -> str | None:
     """Return the final address if following the link leaves the original site."""
     final = fetch.final_url or (fetch.redirects[-1] if fetch.redirects else None)
@@ -227,7 +256,7 @@ class _Assessment:
     unreachable: bool
     signals: list[dict[str, Any]]
     evidence: dict[str, dict[str, Any]]
-    probs: dict[str, float]
+    probability: float
     tls: dict[str, Any]
     rdap: dict[str, Any]
     dns_ok: bool
@@ -241,6 +270,7 @@ def _assess(
     tls: dict[str, Any],
     rdap_data: dict[str, Any],
     dns_ok: bool,
+    info: page.PageInfo,
 ) -> _Assessment:
     """Score one address from its URL, network checks and page content."""
     parsed = urlsplit(url)
@@ -250,9 +280,9 @@ def _assess(
     ip_host = features.is_ip(host)
     shared_host = knowledge.is_shared_host(host)
 
-    popularity = knowledge.popularity(registrable)
-    if shared_host:  # the platform is popular; that says nothing about this page
-        popularity = {**popularity, "known": False, "rank": None}
+    # The platform being popular says nothing about a page anyone could publish there.
+    known = knowledge.popularity(registrable)["known"] and not shared_host
+    listed = feeds.match(url)
     blocked = knowledge.is_blocked(host, registrable)
     feat_result = features.extract(
         url,
@@ -260,12 +290,10 @@ def _assess(
         tls=tls,
         rdap=rdap_data,
         dns_ok=dns_ok,
-        popularity=popularity,
-        blocked=blocked,
     )
     evidence = feat_result["evidence"]
     meta = feat_result["meta"]
-    probs = _get_ensemble().predict(feat_result["vector"])
+    probability = get_model().phishing_probability(evidence)
 
     signals: list[dict[str, Any]] = []
 
@@ -322,14 +350,45 @@ def _assess(
                 key=f"feat_{name}",
             )
 
-    # 4b. Rule signals with risk points
-    if any(lbl.startswith("xn--") for lbl in host.split(".")):
+    # 4b. Reports from other people
+    if listed and listed.exact or blocked:
         _add_signal(
             signals,
             level="bad",
-            title="Internationalized (punycode) domain name",
-            detail="Punycode domains can be used for homograph attacks",
-            points=25,
+            title=f"Reported as suspected phishing by {listed.source if listed else 'our blocklist'}",
+            detail=host,
+            points=100,
+            key="reported",
+        )
+    elif listed:
+        _add_signal(
+            signals,
+            level="bad",
+            title=f"Another page on this site was reported by {listed.source}",
+            detail=host,
+            points=30,
+            key="reported_elsewhere",
+        )
+    if info.host_warning:
+        _add_signal(
+            signals,
+            level="bad",
+            title="The hosting company has flagged this page as suspected phishing",
+            detail="",
+            points=45,
+            key="host_warning",
+        )
+
+    # 4c. Rule signals with risk points
+    # A non-English name on an English suffix; fully non-English addresses are ordinary.
+    labels = host.split(".")
+    if any(lbl.startswith("xn--") for lbl in labels) and not labels[-1].startswith("xn--"):
+        _add_signal(
+            signals,
+            level="warn",
+            title="The address uses letters from another alphabet",
+            detail="Some look identical to ordinary letters",
+            points=10,
             key="punycode",
         )
 
@@ -350,6 +409,15 @@ def _assess(
                 points=40 if new else 15,
                 key="brand_same_name",
             )
+        elif brand_hit["kind"] == "contains":
+            _add_signal(
+                signals,
+                level="warn",
+                title=f"Uses the name {brand_hit['name']} inside its own",
+                detail=f"The main site is {brand_hit['domain']}",
+                points=20,
+                key="brand_inside_name",
+            )
         elif brand_hit["kind"] in ("lookalike", "typosquat"):
             _add_signal(
                 signals,
@@ -368,6 +436,18 @@ def _assess(
                 points=10,
                 key="brand_in_path",
             )
+
+    page_brand = knowledge.page_brand(info.names, host, registrable, info.sensitive)
+    if page_brand:
+        _add_signal(
+            signals,
+            level="bad",
+            title=f"The page presents itself as {page_brand.name}",
+            detail=f"The real site is {page_brand.official[0]}",
+            # No real brand runs its site on free hosting.
+            points=52 if shared_host else 35 if info.sensitive else 25,
+            key="page_brand",
+        )
 
     if shared_host:
         _add_signal(
@@ -391,10 +471,10 @@ def _assess(
         )
 
     is_well_known = bool(
-        popularity["known"] and (host == registrable or host == f"www.{registrable}")
+        known and (host == registrable or host == f"www.{registrable}")
     )
     kw_hits = knowledge.keyword_hits(host, parsed.path)
-    if len(kw_hits) >= 2 and not popularity["known"]:
+    if len(kw_hits) >= 2 and not known:
         _add_signal(
             signals,
             level="warn",
@@ -483,13 +563,17 @@ def _assess(
             key="new_cert",
         )
 
-    if meta["has_password_field"] and not ip_host and (domain_age is None or domain_age < 90):
+    if info.sensitive and not known and (domain_age is None or domain_age < 90):
         _add_signal(
             signals,
             level="bad",
-            title="Password form on a new or unverified-age domain",
+            title=(
+                "Asks for a password on a new or unknown site"
+                if info.asks_password
+                else "Asks for an OTP, PIN, card or wallet details on a new or unknown site"
+            ),
             detail="",
-            points=10,
+            points=15,
             key="password_young_domain",
         )
 
@@ -503,7 +587,7 @@ def _assess(
             key="dns_unresolved",
         )
 
-    # 4c. Well-known site signal
+    # 4d. Well-known site signal
     if is_well_known:
         _add_signal(
             signals,
@@ -515,10 +599,15 @@ def _assess(
         )
 
     # 5. Risk score
-    raw_risk = probs["mean"] * 100.0 + sum(s["points"] for s in signals)
+    points = sum(s["points"] for s in signals)
+    base = probability * 100.0
+    support = sum(s["points"] for s in signals if s["key"] not in _NOT_SUPPORT)
+    if support < _SUPPORTING_POINTS:
+        base = min(base, _MODEL_ALONE_LIMIT)
+    raw_risk = base + min(_MAX_RULE_POINTS, points)
     if is_well_known:
         raw_risk = min(raw_risk, 6.0)
-    if blocked:
+    if blocked or (listed and listed.exact):
         raw_risk = 100.0
     risk = int(round(max(0.0, min(100.0, raw_risk))))
 
@@ -527,7 +616,7 @@ def _assess(
         unreachable=(not dns_ok) or (not fetch.ok and not tls.get("reachable")),
         signals=signals,
         evidence=evidence,
-        probs=probs,
+        probability=probability,
         tls=tls,
         rdap=rdap_data,
         dns_ok=dns_ok,
@@ -561,35 +650,49 @@ def _verdict(risk: int, unreachable: bool) -> dict[str, str]:
     }
 
 
+def _result(future: Future, until: float, default: Any) -> Any:
+    """Return a check's result, or default if it is not ready by the deadline."""
+    try:
+        return future.result(timeout=max(0.0, until - time.monotonic()))
+    except TimeoutError:
+        future.cancel()
+        return default
+
+
+def _fetch(url: str, until: float) -> netsafe.FetchResult:
+    timed_out = netsafe.FetchResult(False, "timeout", None, None, "", [])
+    return _result(_POOL.submit(netsafe.safe_fetch, url, deadline=until), until, timed_out)
+
+
 def scan(raw_url: str) -> dict[str, Any]:
     """Run a full phishing scan on raw_url and return the structured report JSON."""
+    started = time.monotonic()
+    first_until = started + _SCAN_BUDGET_SECONDS * _FIRST_SITE_SHARE
+    until = started + _SCAN_BUDGET_SECONDS
     had_scheme = "://" in (raw_url or "").strip()
     url = normalize(raw_url)
     host = _host_of(url)
     registrable = features.split_domain(host)[1]
     forwarded = _follow_redirector(url)
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        dns_fut = pool.submit(netsafe.dns_resolves, host)
-        tls_fut = pool.submit(netsafe.tls_info, host, _tls_port(url))
-        rdap_fut = pool.submit(_lookup_age, host)
-
-        dns_ok = dns_fut.result()
-        if dns_ok:
-            fetch = netsafe.safe_fetch(forwarded[-1] if forwarded else url)
-        else:
-            fetch = netsafe.FetchResult(
-                ok=False, error="dns-failed", final_url=None, status=None, html="", redirects=[]
-            )
-        tls = tls_fut.result()
-        rdap_data = rdap_fut.result()
+    dns_fut = _POOL.submit(netsafe.dns_resolves, host)
+    tls_fut = _POOL.submit(netsafe.tls_info, host, _tls_port(url))
+    rdap_fut = _POOL.submit(_lookup_age, host)
+    fetch = _fetch(forwarded[-1] if forwarded else url, first_until)
+    tls = _result(tls_fut, first_until, _UNKNOWN_TLS)
+    dns_ok = _result(dns_fut, first_until, True)
 
     if not had_scheme and not tls.get("reachable") and dns_ok:
         url = f"http://{url[len('https://'):]}"
-        fetch = netsafe.safe_fetch(forwarded[-1] if forwarded else url)
+        fetch = _fetch(forwarded[-1] if forwarded else url, first_until + 2)
+    rdap_data = _result(rdap_fut, first_until, _UNKNOWN_RDAP)
     fetch.redirects = forwarded + fetch.redirects
 
-    origin = _assess(url, fetch=fetch, tls=tls, rdap_data=rdap_data, dns_ok=dns_ok)
+    info = page.inspect(fetch.html)
+
+    origin = _assess(
+        url, fetch=fetch, tls=tls, rdap_data=rdap_data, dns_ok=dns_ok, info=info
+    )
     decided = origin
     signals = origin.signals
 
@@ -599,17 +702,17 @@ def scan(raw_url: str) -> dict[str, Any]:
     if final_url:
         final_host = _host_of(final_url)
         final_site = _site_of(final_host)
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            dns_fut = pool.submit(netsafe.dns_resolves, final_host)
-            tls_fut = pool.submit(netsafe.tls_info, final_host, _tls_port(final_url))
-            rdap_fut = pool.submit(_lookup_age, final_host)
-            target = _assess(
-                final_url,
-                fetch=fetch,
-                tls=tls_fut.result(),
-                rdap_data=rdap_fut.result(),
-                dns_ok=dns_fut.result(),
-            )
+        dns_fut = _POOL.submit(netsafe.dns_resolves, final_host)
+        tls_fut = _POOL.submit(netsafe.tls_info, final_host, _tls_port(final_url))
+        rdap_fut = _POOL.submit(_lookup_age, final_host)
+        target = _assess(
+            final_url,
+            fetch=fetch,
+            tls=_result(tls_fut, until, _UNKNOWN_TLS),
+            rdap_data=_result(rdap_fut, until, _UNKNOWN_RDAP),
+            dns_ok=_result(dns_fut, until, True),
+            info=info,
+        )
         destination = {
             "url": display_url(final_url),
             "host": final_host,
@@ -633,26 +736,19 @@ def scan(raw_url: str) -> dict[str, Any]:
             )
 
     risk = decided.risk
-    blocked_hop = next(
-        (
-            hop_host
-            for hop_host in map(_host_of, fetch.redirects)
-            if hop_host and knowledge.is_blocked(hop_host, features.split_domain(hop_host)[1])
-        ),
-        None,
-    )
-    if blocked_hop:
+    blocked_hop = next((_host_of(hop) for hop in fetch.redirects if _is_reported(hop)), None)
+    if blocked_hop and risk < 100:
         risk = 100
         _add_signal(
             signals,
             level="bad",
-            title="The link passes through a blocklisted address",
+            title="The link passes through an address reported as suspected phishing",
             detail=blocked_hop,
             points=100,
             key="final_blocklisted",
         )
     verdict = _verdict(risk, decided.unreachable)
-    evidence, probs = decided.evidence, decided.probs
+    evidence = decided.evidence
 
     # 7. Unverified groups
     unverified_feats = {
@@ -663,10 +759,8 @@ def scan(raw_url: str) -> dict[str, Any]:
         unverified.append("Domain registration data")
     if unverified_feats & _PAGE_CONTENT_GROUP:
         unverified.append("Page content (the site did not load)")
-    if unverified_feats & _POPULARITY_GROUP:
-        unverified.append("Popularity and search reputation")
 
-    signals.sort(key=lambda s: _LEVEL_ORDER.get(s["level"], 99))
+    signals.sort(key=lambda s: (_LEVEL_ORDER.get(s["level"], 99), -s["points"]))
     verified_count = sum(1 for ev in evidence.values() if ev["verified"])
 
     return {
@@ -684,11 +778,9 @@ def scan(raw_url: str) -> dict[str, Any]:
             "total": len(features.FEATURES),
         },
         "destination": destination,
-        "models": {
-            "random_forest": round(probs["random_forest"] * 100.0, 1),
-            "svm": round(probs["svm"] * 100.0, 1),
-            "ann": round(probs["ann"] * 100.0, 1),
-            "mean": round(probs["mean"] * 100.0, 1),
+        "model": {
+            "version": get_model().version,
+            "phishing": round(decided.probability * 100.0, 1),
         },
         "technical": {
             "ip_resolves": decided.dns_ok,

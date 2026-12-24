@@ -16,8 +16,6 @@ def extract(html: str) -> dict:
         tls=GOOD_TLS,
         rdap=OLD_DOMAIN,
         dns_ok=True,
-        popularity={"known": False, "rank": None, "list_loaded": False, "blocklist_loaded": False},
-        blocked=False,
     )["evidence"]
 
 

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import html as html_lib
 import ipaddress
 import os
+import re
 import socket
 import ssl
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit
@@ -190,8 +193,45 @@ def _should_decode_body(content_type: str) -> bool:
     return ("html" in ct) or ("xml" in ct)
 
 
-def safe_fetch(url: str, timeout: float = 6, max_redirects: int = 6) -> FetchResult:
-    """Fetch an untrusted URL safely with manual redirect validation and a 1.5 MiB cap."""
+_META_RE = re.compile(r"<meta\b[^>]{0,1000}>", re.IGNORECASE)
+_REFRESH_RE = re.compile(
+    r"content\s*=\s*[\"']?\s*(\d{1,4})\s*[;,]\s*url\s*=\s*[\"']?([^\"'>\s]{1,2048})", re.IGNORECASE
+)
+_SCRIPT_REDIRECT_RE = re.compile(
+    r"location(?:\.href)?\s*(?:=\s*|\.(?:replace|assign)\(\s*)[\"'](https?://[^\"'\s]{1,2048})[\"']"
+)
+_HIDDEN_BLOCK_RE = re.compile(r"<(script|style|noscript)\b.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+_NOSCRIPT_RE = re.compile(r"<noscript\b.*?</noscript\s*>", re.IGNORECASE | re.DOTALL)
+
+
+def page_redirect(html: str, base_url: str) -> str | None:
+    """Return where a page sends its visitors by itself, using meta refresh or a script.
+
+    Scripts are never run. They are only read on nearly empty pages, where forwarding is
+    the page's whole purpose.
+    """
+    for tag in _META_RE.findall(_NOSCRIPT_RE.sub("", html[:50_000])):
+        if "refresh" in tag.lower():
+            found = _REFRESH_RE.search(tag)
+            if found and int(found[1]) <= 10:
+                return urljoin(base_url, html_lib.unescape(found[2]))
+    if len(html) <= 20_000:
+        text = re.sub(r"<[^>]*>", " ", _HIDDEN_BLOCK_RE.sub(" ", html))
+        if len(" ".join(text.split())) < 200:
+            found = _SCRIPT_REDIRECT_RE.search(html)
+            if found:
+                return found[1]
+    return None
+
+
+def safe_fetch(
+    url: str, timeout: float = 6, max_redirects: int = 6, deadline: float | None = None
+) -> FetchResult:
+    """Fetch an untrusted URL safely with manual redirect validation and a 1.5 MiB cap.
+
+    deadline is a time.monotonic() value after which no further request is made.
+    """
+    deadline = time.monotonic() + 30 if deadline is None else deadline
     current_url = url.strip()
     redirects: list[str] = []
     session = make_safe_session()
@@ -235,9 +275,13 @@ def safe_fetch(url: str, timeout: float = 6, max_redirects: int = 6) -> FetchRes
             # Pre-validate DNS before initiating HTTP request; _new_conn re-validates on connect.
             resolve_public(host, port)
 
+            remaining_s = deadline - time.monotonic()
+            if remaining_s <= 0:
+                return FetchResult(False, "timeout", None, None, "", redirects)
+
             resp = session.get(
                 current_url,
-                timeout=timeout,
+                timeout=min(timeout, remaining_s),
                 allow_redirects=False,
                 stream=True,
             )
@@ -266,6 +310,8 @@ def safe_fetch(url: str, timeout: float = 6, max_redirects: int = 6) -> FetchRes
                     chunks: list[bytes] = []
                     total = 0
                     for chunk in resp.iter_content(chunk_size=16384):
+                        if time.monotonic() > deadline:
+                            break
                         if not chunk:
                             continue
                         remaining = MAX_BODY_BYTES - total
@@ -281,6 +327,12 @@ def safe_fetch(url: str, timeout: float = 6, max_redirects: int = 6) -> FetchRes
                     html = b"".join(chunks).decode(encoding, errors="replace")
             finally:
                 resp.close()
+
+            forward = page_redirect(html, current_url)
+            if forward and forward not in (url, *redirects) and len(redirects) < max_redirects:
+                redirects.append(forward)
+                current_url = forward
+                continue
 
             return FetchResult(
                 ok=True,
