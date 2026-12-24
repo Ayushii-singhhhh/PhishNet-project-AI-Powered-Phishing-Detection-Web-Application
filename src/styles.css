@@ -161,6 +161,30 @@ textarea {
   background: var(--cobalt-bg);
 }
 
+/* Bottom menu, phones only */
+.tab-bar,
+.phone-only {
+  display: none;
+}
+
+.tab {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 62px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.tab.active {
+  color: var(--cobalt-ink);
+}
+
 /* Main & Typography */
 main {
   position: relative;
@@ -228,7 +252,8 @@ h3 {
   letter-spacing: -0.04em;
   line-height: 1.02;
   max-width: 16ch;
-  margin: 0 auto 20px;
+  margin: 0 auto 10px;
+  padding-bottom: 0.13em; /* keeps the tail of the "g" inside the gradient */
   background: linear-gradient(to bottom, #ffffff, #9ca3af);
   -webkit-background-clip: text;
   background-clip: text;
@@ -241,6 +266,7 @@ h3 {
   color: var(--muted);
   margin: 0 auto 28px;
   font-size: 1.2rem;
+  text-shadow: 0 0 6px #000000, 0 0 14px #000000;
   animation: fadeUp 0.8s ease-in-out 0.7s both;
 }
 
@@ -265,16 +291,49 @@ h3 {
   align-items: stretch;
 }
 
+.url-field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+.url-field .url-input:placeholder-shown {
+  padding-right: 112px;
+  text-overflow: ellipsis;
+}
+
+.paste-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 14px;
+  border: 1px solid rgba(191, 128, 255, 0.35);
+  border-radius: 7px;
+  background: #1b1629;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.paste-btn:hover {
+  border-color: var(--cobalt);
+}
+
 .url-input {
   flex: 1;
   min-width: 0;
   padding: 13px 16px;
   border: 2px solid rgba(191, 128, 255, 0.35);
   border-radius: var(--radius);
-  background: rgba(255, 255, 255, 0.05);
+  background: #0f0d18;
   color: var(--ink);
   font-family: "Spline Sans Mono", ui-monospace, monospace;
-  font-size: 0.96rem;
+  font-size: 1rem; /* below 16px, iPhones zoom the page when the box is tapped */
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -351,7 +410,7 @@ h3 {
 }
 
 .chip {
-  background: transparent;
+  background: #0b0912;
   border: 1px solid var(--line);
   border-radius: 999px;
   padding: 5px 12px;
@@ -1152,7 +1211,6 @@ h3 {
 
 /* Responsive (<= 760px) */
 @media (max-width: 760px) {
-  .hero,
   .panel {
     padding: 18px;
   }
@@ -1165,8 +1223,56 @@ h3 {
     grid-template-columns: 1fr;
   }
 
-  .wide-only {
+  .wide-only,
+  .nav {
     display: none;
+  }
+
+  .phone-only {
+    display: inline;
+  }
+
+  .tab-bar {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 60;
+    display: flex;
+    padding-bottom: env(safe-area-inset-bottom);
+    background: #08070d;
+    border-top: 1px solid var(--line);
+  }
+
+  .site-footer {
+    padding-bottom: calc(22px + 63px + env(safe-area-inset-bottom));
+  }
+
+  .hero {
+    min-height: calc(100svh - 126px - env(safe-area-inset-bottom));
+    margin-top: -36px;
+    padding: 24px 4px;
+  }
+
+  .hero h1 {
+    max-width: none;
+    margin-bottom: 18px;
+    font-size: clamp(1.7rem, 8.9vw, 2.6rem);
+    line-height: 1.12;
+  }
+
+  .hero-lead {
+    margin-bottom: 24px;
+    font-size: 1.1rem;
+  }
+
+  .url-field,
+  .scan-form .btn {
+    min-height: 54px;
+  }
+
+  .chip {
+    min-height: 44px;
+    padding: 5px 16px;
+    font-size: 0.9rem;
   }
 
   .result-bar {
@@ -1226,6 +1332,7 @@ h3 {
 
 @media print {
   .site-header,
+  .tab-bar,
   .site-footer,
   .btn,
   .report-actions,

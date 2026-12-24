@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
 
 import AetherBackground from "./components/AetherBackground.jsx";
+import Icon from "./components/Icon.jsx";
 import Home from "./pages/Home.jsx";
 import Report from "./pages/Report.jsx";
 import History from "./pages/History.jsx";
@@ -32,6 +33,26 @@ export function Logo({ className = "brand-mark" }) {
         strokeLinejoin="round"
       />
     </svg>
+  );
+}
+
+// The menu on phones. Bulk check needs a Pro key, so it is only in the footer there.
+const TABS = [
+  { to: "/", label: "Check a link", icon: "shield" },
+  { to: "/history", label: "History", icon: "clock" },
+  { to: "/about", label: "How it works", icon: "book" },
+];
+
+function TabBar() {
+  return (
+    <nav className="tab-bar" aria-label="Primary">
+      {TABS.map(({ to, label, icon }) => (
+        <NavLink key={to} to={to} end={to === "/"} className="tab">
+          <Icon name={icon} size={22} />
+          {label}
+        </NavLink>
+      ))}
+    </nav>
   );
 }
 
@@ -100,9 +121,13 @@ export default function App() {
               Privacy: query values are stripped before storage; history is tied
               only to an anonymous browser ID.
             </span>
+            <Link to="/bulk" className="phone-only">
+              Bulk check
+            </Link>
           </div>
         </footer>
       )}
+      {!isResult && <TabBar />}
     </>
   );
 }
