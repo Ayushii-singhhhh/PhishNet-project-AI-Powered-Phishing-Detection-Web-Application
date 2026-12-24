@@ -270,7 +270,9 @@ def _load_brands(path: Path, curated: set[str]) -> dict[str, Brand]:
     for domain in sorted(curated - covered):
         label = domain.split(".", 1)[0]
         if len(label) >= 4 and label not in skip and label not in brands:
-            brands[label] = Brand(key=label, name=domain, official=(domain,), tokens=(label,))
+            brands[label] = Brand(
+                key=label, name=label.capitalize(), official=(domain,), tokens=(label,)
+            )
     return brands
 
 
@@ -354,6 +356,11 @@ def _is_genuine(registrable: str) -> bool:
 def same_owner(domain_a: str, domain_b: str) -> bool:
     """Return True if both registrable domains officially belong to one brand."""
     return any(domain_a in b.official and domain_b in b.official for b in BRANDS.values())
+
+
+def official_name(registrable: str) -> str | None:
+    """Return the brand a domain officially belongs to, or None if only the domain is known."""
+    return next((b.name for b in BRANDS.values() if registrable in b.official), None)
 
 
 def redirector_target(url: str) -> str | None:

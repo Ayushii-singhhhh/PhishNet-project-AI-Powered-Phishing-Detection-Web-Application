@@ -176,6 +176,8 @@ export default function About() {
               with <span className="mono">?...</span> before storage, and history
               is keyed only to a random anonymous browser ID. Reports are
               deleted after 90 days, or sooner if you clear your history.
+              If you tell us whether a result was right, your answer is saved
+              with that report and deleted with it.
             </p>
           </details>
         </div>

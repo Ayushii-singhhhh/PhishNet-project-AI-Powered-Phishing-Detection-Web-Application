@@ -1,6 +1,6 @@
 """Saved scans, on SQLite and on Postgres.
 
-The Postgres half needs TEST_DATABASE_URL: a throwaway database on this machine, because
+The Postgres half needs PHISHNET_TEST_DATABASE_URL: a throwaway database on this machine, because
 these tests empty the table.
 """
 
@@ -44,12 +44,12 @@ def fresh(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 @pytest.fixture(params=["file", "postgres"])
 def store(request, monkeypatch: pytest.MonkeyPatch) -> str:
     if request.param == "postgres":
-        url = os.environ.get("TEST_DATABASE_URL")
+        url = os.environ.get("PHISHNET_TEST_DATABASE_URL")
         if not url:
-            pytest.skip("TEST_DATABASE_URL is not set")
+            pytest.skip("PHISHNET_TEST_DATABASE_URL is not set")
         assert psycopg.conninfo.conninfo_to_dict(url)["host"] in ("localhost", "127.0.0.1")
         with psycopg.connect(url, autocommit=True) as conn:
-            conn.execute("DROP TABLE IF EXISTS scans")
+            conn.execute("DROP TABLE IF EXISTS feedback, scans")
         monkeypatch.setenv("DATABASE_URL", url)
     db.init()
     return request.param
@@ -106,6 +106,21 @@ def test_cleanup_also_runs_while_the_server_stays_up(store: str, monkeypatch) ->
     monkeypatch.setattr(db, "_next_cleanup", 0.0)
     db.save(report("fresh"), "me")
     assert db.get("expired") is None
+
+
+def feedback_rows() -> list[tuple]:
+    with db._database() as conn:
+        return db._run(conn, "SELECT scan_id, client_id, label, comment FROM feedback").fetchall()
+
+
+def test_feedback_is_kept_once_per_browser_and_goes_with_the_scan(store: str) -> None:
+    db.save(report("one"), "me")
+    assert db.add_feedback("one", "me", "phishing", "") is True
+    assert db.add_feedback("one", "me", "legitimate", "my shop") is True
+    assert [tuple(r) for r in feedback_rows()] == [("one", "me", "legitimate", "my shop")]
+    assert db.add_feedback("missing", "me", "phishing", "") is False
+    db.clear("me")
+    assert feedback_rows() == []
 
 
 def test_odd_characters_can_be_saved(store: str) -> None:

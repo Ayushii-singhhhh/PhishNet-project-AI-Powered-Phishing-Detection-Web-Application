@@ -1,0 +1,26 @@
+const PATHS = {
+  bad: "M6 6l12 12M18 6L6 18",
+  warn: "M12 6v7M12 17.5v.01",
+  good: "M5 12.5l4.5 4.5L19 7.5",
+  info: "M12 11v7M12 6.5v.01",
+  unknown: "M8.8 9.2a3.3 3.3 0 1 1 4.6 3c-.9.4-1.4 1-1.4 2v.3M12 18v.01",
+  back: "M15 5l-7 7 7 7",
+  down: "M6 9l6 6 6-6",
+  share: "M12 15V4M8 7.5L12 3.5l4 4M7 11H5v9h14v-9h-2",
+  phone:
+    "M5 4h4l1.6 4.4-2.2 1.5a12 12 0 0 0 5.7 5.7l1.5-2.2L20 15v4a1.5 1.5 0 0 1-1.6 1.5A15 15 0 0 1 3.5 5.6 1.5 1.5 0 0 1 5 4z",
+};
+
+export default function Icon({ name, size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d={PATHS[name]}
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}

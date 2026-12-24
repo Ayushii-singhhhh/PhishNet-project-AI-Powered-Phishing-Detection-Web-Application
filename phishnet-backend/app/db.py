@@ -43,6 +43,17 @@ _SCHEMA = (
     """,
     "CREATE INDEX IF NOT EXISTS idx_scans_client_created ON scans (client_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_scans_created ON scans (created_at)",
+    # Deleting a scan deletes what people said about it.
+    """
+    CREATE TABLE IF NOT EXISTS feedback (
+        scan_id TEXT NOT NULL REFERENCES scans (id) ON DELETE CASCADE,
+        client_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        comment TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (scan_id, client_id)
+    )
+    """,
 )
 _SUMMARY = ("id", "url", "domain", "risk", "verdict", "created_at")
 
@@ -91,7 +102,9 @@ def _connect() -> tuple[str, Any]:
         )
     path = Path(os.environ.get("PHISHNET_DB", "").strip() or _DEFAULT_DB_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
-    return str(path), sqlite3.connect(path, isolation_level=None)
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.execute("PRAGMA foreign_keys = ON")
+    return str(path), conn
 
 
 def _run(conn: Any, sql: str, params: tuple = ()) -> Any:
@@ -213,3 +226,21 @@ def clear(client_id: str) -> int:
     """Delete this browser's scans and return how many there were."""
     with _database() as conn:
         return _run(conn, "DELETE FROM scans WHERE client_id = ?", (client_id,)).rowcount
+
+
+def add_feedback(scan_id: str, client_id: str, label: str, comment: str) -> bool:
+    """Record what a visitor says a link really was. Return False if the scan does not exist.
+
+    Answering again replaces the earlier answer from the same browser.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    with _database() as conn:
+        added = _run(
+            conn,
+            "INSERT INTO feedback (scan_id, client_id, label, comment, created_at) "
+            "SELECT id, ?, ?, ?, ? FROM scans WHERE id = ? "
+            "ON CONFLICT (scan_id, client_id) DO UPDATE SET "
+            "label = excluded.label, comment = excluded.comment, created_at = excluded.created_at",
+            (client_id, label, _text(comment), now, scan_id),
+        )
+        return added.rowcount > 0

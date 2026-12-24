@@ -110,6 +110,13 @@ export function getReport(id) {
   });
 }
 
+export function sendFeedback(id, label, comment) {
+  return call(`/api/report/${encodeURIComponent(id)}/feedback`, {
+    method: "POST",
+    body: { label, comment },
+  });
+}
+
 export function getHistory() {
   return call("/api/history", { method: "GET" });
 }

@@ -178,7 +178,9 @@ def _add_signal(
     detail: str = "",
     points: int = 0,
     key: str,
+    **facts: Any,
 ) -> None:
+    """Add one finding. The website words it from `key` and `facts`, not from the title."""
     signals.append(
         {
             "level": level,
@@ -186,6 +188,7 @@ def _add_signal(
             "detail": detail,
             "points": points,
             "key": key,
+            "facts": facts,
         }
     )
 
@@ -359,6 +362,7 @@ def _assess(
             detail=host,
             points=100,
             key="reported",
+            source=listed.source if listed else None,
         )
     elif listed:
         _add_signal(
@@ -368,6 +372,7 @@ def _assess(
             detail=host,
             points=30,
             key="reported_elsewhere",
+            source=listed.source,
         )
     if info.host_warning:
         _add_signal(
@@ -408,6 +413,8 @@ def _assess(
                 detail=f"The main site is {brand_hit['domain']}",
                 points=40 if new else 15,
                 key="brand_same_name",
+                brand=brand_hit["name"],
+                official=brand_hit["domain"],
             )
         elif brand_hit["kind"] == "contains":
             _add_signal(
@@ -417,6 +424,8 @@ def _assess(
                 detail=f"The main site is {brand_hit['domain']}",
                 points=20,
                 key="brand_inside_name",
+                brand=brand_hit["name"],
+                official=brand_hit["domain"],
             )
         elif brand_hit["kind"] in ("lookalike", "typosquat"):
             _add_signal(
@@ -426,6 +435,8 @@ def _assess(
                 detail=f"The real site is {brand_hit['domain']}",
                 points=40,
                 key="brand_impersonation",
+                brand=brand_hit["name"],
+                official=brand_hit["domain"],
             )
         elif brand_hit["kind"] == "path":
             _add_signal(
@@ -435,6 +446,8 @@ def _assess(
                 detail=f"Official domain is {brand_hit['domain']}",
                 points=10,
                 key="brand_in_path",
+                brand=brand_hit["name"],
+                official=brand_hit["domain"],
             )
 
     page_brand = knowledge.page_brand(info.names, host, registrable, info.sensitive)
@@ -447,6 +460,8 @@ def _assess(
             # No real brand runs its site on free hosting.
             points=52 if shared_host else 35 if info.sensitive else 25,
             key="page_brand",
+            brand=page_brand.name,
+            official=page_brand.official[0],
         )
 
     if shared_host:
@@ -468,6 +483,7 @@ def _assess(
             detail="",
             points=8,
             key="risky_tld",
+            ending=f".{tld}",
         )
 
     is_well_known = bool(
@@ -533,6 +549,7 @@ def _assess(
                 detail=f"{domain_age} days old",
                 points=15,
                 key="domain_very_new",
+                days=domain_age,
             )
         elif domain_age < 90:
             _add_signal(
@@ -542,6 +559,7 @@ def _assess(
                 detail=f"{domain_age} days old",
                 points=6,
                 key="domain_new",
+                days=domain_age,
             )
         elif domain_age > 730:
             _add_signal(
@@ -551,6 +569,7 @@ def _assess(
                 detail=f"{domain_age} days old",
                 points=0,
                 key="domain_established",
+                days=domain_age,
             )
 
     if tls.get("verified") and tls.get("age_days") is not None and tls["age_days"] < 7:
@@ -575,6 +594,7 @@ def _assess(
             detail="",
             points=15,
             key="password_young_domain",
+            password=info.asks_password,
         )
 
     if not dns_ok:
@@ -596,6 +616,7 @@ def _assess(
             detail=registrable,
             points=0,
             key="well_known_site",
+            brand=knowledge.official_name(registrable),
         )
 
     # 5. Risk score
@@ -696,6 +717,7 @@ def scan(raw_url: str) -> dict[str, Any]:
     decided = origin
     signals = origin.signals
 
+    judged = _site_of(host)
     # A link is as risky as the place it ends up, however trusted the first site is.
     destination: dict[str, Any] | None = None
     final_url = _destination_of(url, fetch)
@@ -723,6 +745,7 @@ def scan(raw_url: str) -> dict[str, Any]:
         if shortened or target.risk >= origin.risk:
             decided = target
             signals = target.signals
+            judged = final_site
         if not knowledge.same_owner(registrable, features.split_domain(final_host)[1]):
             _add_signal(
                 signals,
@@ -733,6 +756,8 @@ def scan(raw_url: str) -> dict[str, Any]:
                     else f"Redirected to a different site ({final_site})"
                 ),
                 key="cross_domain_redirect",
+                site=final_site,
+                shortened=shortened,
             )
 
     risk = decided.risk
@@ -769,6 +794,7 @@ def scan(raw_url: str) -> dict[str, Any]:
         "url": display_url(url),
         "host": host,
         "domain": _site_of(host),
+        "judged": judged,  # the site the findings describe
         "risk": risk,
         "verdict": verdict,
         "signals": signals,

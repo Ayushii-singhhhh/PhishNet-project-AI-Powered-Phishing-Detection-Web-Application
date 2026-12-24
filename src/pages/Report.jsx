@@ -2,8 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 
 import { getReport } from "../api.js";
-import ReportView from "../components/ReportView.jsx";
-import ScanBox from "../components/ScanBox.jsx";
+import ReportView, { ResultBar } from "../components/ReportView.jsx";
 import useTitle from "../lib/useTitle.js";
 
 export default function Report() {
@@ -54,19 +53,16 @@ export default function Report() {
     };
   }, [id, hasMatchingState, stateReport]);
 
+  let body;
   if (loading) {
-    return (
-      <section className="panel">
-        <p className="muted" style={{ margin: 0 }}>
-          Loading scan report...
-        </p>
-      </section>
+    body = (
+      <p className="muted" style={{ margin: 0 }}>
+        Loading scan report...
+      </p>
     );
-  }
-
-  if (error && error.status !== 404) {
-    return (
-      <section className="panel">
+  } else if (error && error.status !== 404) {
+    body = (
+      <>
         <h1>Could not open this report</h1>
         <p className="muted">{error.message}</p>
         <button
@@ -76,13 +72,11 @@ export default function Report() {
         >
           Try again
         </button>
-      </section>
+      </>
     );
-  }
-
-  if (!report) {
-    return (
-      <section className="panel">
+  } else if (!report) {
+    body = (
+      <>
         <h1>Report not found</h1>
         <p className="muted">
           This report does not exist or has been deleted. Reports are kept for
@@ -91,18 +85,14 @@ export default function Report() {
         <Link to="/" className="btn btn-primary">
           Check a link
         </Link>
-      </section>
+      </>
     );
   }
 
   return (
     <>
-      <ReportView report={report} />
-
-      <section className="panel">
-        <h2>Check another link</h2>
-        <ScanBox compact />
-      </section>
+      <ResultBar report={report} />
+      {body ? <section className="panel">{body}</section> : <ReportView report={report} />}
     </>
   );
 }

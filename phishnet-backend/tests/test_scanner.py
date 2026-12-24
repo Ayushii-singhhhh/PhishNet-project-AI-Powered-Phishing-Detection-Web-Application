@@ -167,3 +167,23 @@ def test_slow_site_does_not_hold_up_the_scan(web, monkeypatch) -> None:
     report = scanner.scan("https://example.com/")
     assert time.monotonic() - started < 1.2
     assert report["features"]["Favicon"]["verified"] is False
+
+
+def test_findings_carry_the_facts_the_website_needs(scam) -> None:
+    report = scanner.scan(SCAM)
+    facts = {s["key"]: s["facts"] for s in report["signals"]}
+    assert facts["brand_impersonation"] == {"brand": "PayPal", "official": "paypal.com"}
+    assert facts["domain_very_new"] == {"days": 3}
+    assert facts["password_young_domain"] == {"password": True}
+    assert report["judged"] == "paypal-login.top"
+
+
+def test_findings_name_the_site_they_describe(scam) -> None:
+    scam.redirects["https://bit.ly/x"] = [SCAM]
+    report = scanner.scan("https://bit.ly/x")
+    assert (report["domain"], report["judged"]) == ("bit.ly", "paypal-login.top")
+
+
+def test_real_site_is_named(web) -> None:
+    signals = scanner.scan("https://www.amazon.in/")["signals"]
+    assert [s["facts"]["brand"] for s in signals if s["key"] == "well_known_site"] == ["Amazon"]

@@ -44,6 +44,8 @@ function ScrollTop() {
 }
 
 export default function App() {
+  // The result page has its own bar on phones and its own closing note.
+  const isResult = useLocation().pathname.startsWith("/r/");
   return (
     <>
       <AetherBackground />
@@ -52,7 +54,7 @@ export default function App() {
       </a>
       <ScrollTop />
 
-      <header className="site-header">
+      <header className={isResult ? "site-header wide-only" : "site-header"}>
         <div className="wrap header-inner">
           <Link to="/" className="brand">
             <Logo />
@@ -86,19 +88,21 @@ export default function App() {
         </Routes>
       </main>
 
-      <footer className="site-footer">
-        <div className="wrap footer-inner">
-          <span>
-            PhishNet estimates risk. It cannot prove that a website is safe or
-            that it is a scam. Always verify unexpected requests for logins,
-            OTPs, or payments through official channels.
-          </span>
-          <span>
-            Privacy: query values are stripped before storage; history is tied
-            only to an anonymous browser ID.
-          </span>
-        </div>
-      </footer>
+      {!isResult && (
+        <footer className="site-footer">
+          <div className="wrap footer-inner">
+            <span>
+              PhishNet estimates risk. It cannot prove that a website is safe or
+              that it is a scam. Always verify unexpected requests for logins,
+              OTPs, or payments through official channels.
+            </span>
+            <span>
+              Privacy: query values are stripped before storage; history is tied
+              only to an anonymous browser ID.
+            </span>
+          </div>
+        </footer>
+      )}
     </>
   );
 }

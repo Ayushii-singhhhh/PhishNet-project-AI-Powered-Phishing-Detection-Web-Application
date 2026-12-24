@@ -50,7 +50,7 @@ pytest            # fast tests, no internet needed
 pytest -m live    # scans about 40 real sites; all must score under 30
 ```
 
-Set `TEST_DATABASE_URL` to a throwaway Postgres on your own machine to run the storage tests against it too. They empty the `scans` table.
+Set `PHISHNET_TEST_DATABASE_URL` to a throwaway Postgres on your own machine to run the storage tests against it too. They empty the `scans` table.
 
 ### 4. Saving scans in Postgres (optional)
 
@@ -106,6 +106,13 @@ One gradient-boosting model, measured by `phishnet-backend/train_models.py` on h
 | --- | --- | --- | --- | --- | --- |
 | All features measured | 94.67% | 96.17% | 93.40% | 94.76% | 0.9902 |
 | Page does not load | 90.92% | 93.87% | 88.16% | 90.92% | 0.9591 |
+
+Visitors can say whether a result was right. Their answers are in the `feedback` table and are deleted together with the scan. To review them:
+
+```sql
+SELECT s.url, s.risk, s.verdict, f.label, f.comment
+FROM feedback f JOIN scans s ON s.id = f.scan_id ORDER BY f.created_at DESC;
+```
 
 **These figures flatter every model trained on this dataset.** It dates from 2015 and phishing has changed: on live links the model alone catches far fewer. That is why scam lists and brand rules do much of the work, and why the model cannot raise the alarm without another warning sign.
 

@@ -1,10 +1,11 @@
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 import ScanBox from "../components/ScanBox.jsx";
 import useTitle from "../lib/useTitle.js";
 
 export default function Home() {
   useTitle("PhishNet: free phishing link checker");
+  const { state } = useLocation();
 
   return (
     <>
@@ -15,7 +16,7 @@ export default function Home() {
           below before you tap — PhishNet inspects the real domain, registration
           age, TLS certificate, and page signals.
         </p>
-        <ScanBox />
+        <ScanBox initial={state?.url || ""} />
       </section>
 
       <section className="band-3" aria-label="How to read a link">

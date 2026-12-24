@@ -52,8 +52,8 @@ def test_old_rate_limit_entries_are_freed(client, monkeypatch) -> None:
     monkeypatch.setattr(main, "_RATE_SWEEP_SIZE", 3)
     for i in range(3):
         main._rate_buckets[f"old-{i}"].append(-1000.0)
-    main._check_rate_limit("new")
-    assert set(main._rate_buckets) == {"new"}
+    main._check_rate_limit("new", 8)
+    assert set(main._rate_buckets) == {"scans:new"}
 
 
 @pytest.mark.parametrize("path", ["/api/health", "/robots.txt", "/api/report/missing"])
@@ -100,6 +100,43 @@ def test_report_and_history_round_trip(client) -> None:
     assert client.get(f"/api/report/{report['id']}").json() == report
     assert [i["id"] for i in client.get("/api/history", headers=mine).json()["items"]] == [report["id"]]
     assert client.get("/api/history", headers={"X-Client-Id": "b" * 20}).json() == {"items": []}
+
+
+def test_feedback(client) -> None:
+    scan_id = client.post("/api/scan", json={"url": "https://example.com"}).json()["id"]
+    path = f"/api/report/{scan_id}/feedback"
+    assert client.post(path, json={"label": "phishing", "comment": "fake shop"}).json() == {"ok": True}
+    assert client.post(path, json={"label": "something"}).status_code == 422
+    assert client.post(path, json={"label": "unsure", "comment": "x" * 1001}).status_code == 422
+    assert client.post("/api/report/missing/feedback", json={"label": "unsure"}).status_code == 404
+
+
+def test_feedback_has_its_own_limit(client) -> None:
+    codes = [
+        client.post("/api/report/missing/feedback", json={"label": "unsure"}).status_code
+        for _ in range(11)
+    ]
+    assert codes == [404] * 10 + [429]
+    assert client.post("/api/scan", json={"url": "https://example.com"}).status_code == 200
+
+
+def test_shared_report_has_its_own_preview(client) -> None:
+    scan = client.post("/api/scan", json={"url": "https://example.com"}).json()
+    page = client.get(f"/r/{scan['id']}")
+    assert "<title>Looks safe: example.com" in page.text
+    assert f'content="http://testserver/r/{scan["id"]}"' in page.text
+    assert 'content="http://testserver/og/safe.png"' in page.text
+    assert page.headers["X-Robots-Tag"] == "noindex"
+    unknown = client.get("/r/unknown1")
+    assert unknown.status_code == 200 and "<title>PhishNet" in unknown.text
+    assert "X-Robots-Tag" not in client.get("/").headers
+
+
+def test_preview_text_is_escaped() -> None:
+    report = {"id": "x", "risk": 90, "domain": '"><script>x</script>',
+              "verdict": {"id": "phishing", "label": "Likely phishing"}}
+    html = '<title>a</title><meta property="og:title" content="a" />'
+    assert "<script>" not in main._with_share_preview(html, report, "https://p")
 
 
 def test_scans_still_work_when_nothing_can_be_saved(client, monkeypatch) -> None:

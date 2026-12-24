@@ -13,14 +13,15 @@ import time
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from html import escape
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app import db, feeds, scanner
 
@@ -45,6 +46,9 @@ _CONTENT_SECURITY_POLICY = (
     "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; "
     "frame-ancestors 'none'"
 )
+
+_FEEDBACK_PER_MINUTE = 10
+_SHARE_IMAGES = {"phishing", "suspicious", "safe"}
 
 _RATE_WINDOW_SECONDS = 60.0
 _RATE_SWEEP_SIZE = 1000
@@ -120,21 +124,20 @@ def _client_ip(request: Request) -> str:
     return str(addr)
 
 
-def _check_rate_limit(ip: str) -> None:
-    limit = _free_scans_per_minute()
+def _check_rate_limit(ip: str, limit: int, what: str = "scans") -> None:
     now = time.monotonic()
     cutoff = now - _RATE_WINDOW_SECONDS
     with _rate_lock:
         if len(_rate_buckets) >= _RATE_SWEEP_SIZE:
             for key in [k for k, b in _rate_buckets.items() if not b or b[-1] < cutoff]:
                 del _rate_buckets[key]
-        bucket = _rate_buckets[ip]
+        bucket = _rate_buckets[f"{what}:{ip}"]
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
         if len(bucket) >= limit:
             raise HTTPException(
                 status_code=429,
-                detail=f"Rate limit exceeded ({limit} scans per minute). Please wait a moment and try again.",
+                detail=f"Rate limit exceeded ({limit} {what} per minute). Please wait a moment and try again.",
             )
         bucket.append(now)
 
@@ -209,6 +212,11 @@ class ScanRequest(BaseModel):
     url: str
 
 
+class Feedback(BaseModel):
+    label: Literal["phishing", "legitimate", "unsure"]
+    comment: str = Field(default="", max_length=1000)
+
+
 class BulkScanRequest(BaseModel):
     urls: list[str]
 
@@ -224,7 +232,7 @@ def scan_url(
     request: Request,
     x_client_id: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    _check_rate_limit(_client_ip(request))
+    _check_rate_limit(_client_ip(request), _free_scans_per_minute())
     try:
         report = scanner.scan(payload.url)
     except scanner.InvalidUrl as exc:
@@ -242,6 +250,22 @@ def get_report(scan_id: str) -> dict[str, Any]:
     if report is None:
         raise HTTPException(status_code=404, detail="Report not found.")
     return report
+
+
+@app.post("/api/report/{scan_id}/feedback")
+def give_feedback(
+    scan_id: str,
+    payload: Feedback,
+    request: Request,
+    x_client_id: str | None = Header(default=None),
+) -> dict[str, bool]:
+    _check_rate_limit(_client_ip(request), _FEEDBACK_PER_MINUTE, "answers")
+    cid = _valid_client_id(x_client_id)
+    if not _REPORT_ID_RE.match(scan_id) or not db.add_feedback(
+        scan_id, cid, payload.label, payload.comment.strip()
+    ):
+        raise HTTPException(status_code=404, detail="Report not found.")
+    return {"ok": True}
 
 
 @app.get("/api/history")
@@ -356,7 +380,6 @@ def robots_txt(request: Request) -> str:
         "User-agent: *\n"
         "Allow: /\n"
         "Disallow: /api/\n"
-        "Disallow: /r/\n"
         f"Sitemap: {site}/sitemap.xml\n"
     )
 
@@ -373,6 +396,36 @@ def sitemap_xml(request: Request) -> Response:
         "</urlset>"
     )
     return Response(content=xml, media_type="application/xml")
+
+
+def _saved_report(scan_id: str) -> dict[str, Any] | None:
+    if not _REPORT_ID_RE.match(scan_id):
+        return None
+    try:
+        return db.get(scan_id)
+    except db.Unavailable:
+        return None
+
+
+def _with_share_preview(html: str, report: dict[str, Any], site: str) -> str:
+    """Describe one report in the page's tags: WhatsApp previews are built without JavaScript."""
+    verdict = report["verdict"]
+    title = f"{verdict['label']}: {report['domain']}"
+    about = f"Risk {report['risk']} of 100. Checked by PhishNet. Open to see why."
+    image = verdict["id"] if verdict["id"] in _SHARE_IMAGES else "default"
+    html = re.sub(r"<title>[^<]*", lambda _: f"<title>{escape(title)}", html, count=1)
+    for name, value in {
+        "description": about,
+        "og:title": title,
+        "og:description": about,
+        "og:url": f"{site}/r/{report['id']}",
+        "og:image": f"{site}/og/{image}.png",
+        "twitter:title": title,
+        "twitter:description": about,
+    }.items():
+        tag = rf'(<meta\s+(?:name|property)="{name}"\s+content=")[^"]*'
+        html = re.sub(tag, lambda m, v=value: m.group(1) + escape(v), html, count=1)
+    return html
 
 
 _static_root = _static_dir()
@@ -394,8 +447,13 @@ if _static_root.is_dir():
 
         index_file = _static_root / "index.html"
         if index_file.is_file():
-            html = index_file.read_text(encoding="utf-8").replace(
-                "__SITE_URL__", _site_url(request)
-            )
-            return HTMLResponse(content=html)
+            site = _site_url(request)
+            html = index_file.read_text(encoding="utf-8").replace("__SITE_URL__", site)
+            headers = {}
+            if full_path.startswith("r/"):
+                headers["X-Robots-Tag"] = "noindex"  # reports are for sharing, not for Google
+                report = _saved_report(full_path[2:].rstrip("/"))
+                if report:
+                    html = _with_share_preview(html, report, site)
+            return HTMLResponse(content=html, headers=headers)
         return JSONResponse({"detail": "Not found"}, status_code=404)
