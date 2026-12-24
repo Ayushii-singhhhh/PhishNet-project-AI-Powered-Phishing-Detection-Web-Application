@@ -72,6 +72,7 @@ uvicorn app.main:app --port 8000 --env-file .env
 | `SITE_URL` | *(empty)* | Public base URL (used for `robots.txt`, `sitemap.xml`, and `__SITE_URL__` in `index.html`). |
 | `FREE_SCANS_PER_MINUTE` | `8` | Sliding-window per-IP rate limit on `POST /api/scan`. |
 | `BULK_MAX_URLS` | `50` | Maximum number of URLs allowed in a single `POST /api/bulk` request. |
+| `CONTACT_EMAIL` | *(empty)* | Public email address shown on `/contact`. The privacy policy sends people there, so set it before launch. |
 | `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed CORS origins (`http://localhost:5173` is also included). |
 | `PHISHNET_FEEDS` | `"1"` | Set to `"0"` to turn off the scam-list downloads. |
 | `DATABASE_URL` | *(empty)* | Postgres address for saved scans, for example from [Neon](https://neon.com). Contains a password: never commit it. |
@@ -81,6 +82,12 @@ uvicorn app.main:app --port 8000 --env-file .env
 | `STATIC_DIR` | `../../dist` (relative to `app/main.py`) | Directory containing the built React SPA (`index.html` and `assets/`). |
 
 *(For local testing against `127.0.0.1` targets, `PHISHNET_ALLOW_PRIVATE=1` disables the SSRF private-IP and port restrictions; keep it unset in production.)*
+
+---
+
+## Live Progress
+
+`POST /api/scan` returns the finished report. With `Accept: text/event-stream` it sends `data:` lines while it works: `{"step": "age", "status": "warn", "days": 6}` for each check (`address`, `lists`, `age`, `certificate`, `page`; status `done`, `warn`, `bad` or `unknown`), then `{"report": {...}}`. If the link leads to another site, its checks are sent again for that site. A cancelled scan is not saved.
 
 ---
 
@@ -136,7 +143,15 @@ The model file is stored with `skops` instead of pickle, and the app refuses to 
    - **Build Command**: `pip install -r phishnet-backend/requirements.txt`
    - **Start Command**: `cd phishnet-backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT`
 3. To keep history and report links through restarts, create a free Postgres project on [Neon](https://neon.com) in the region closest to your Render service, and add its **pooled** connection string as the `DATABASE_URL` environment variable. The table is created on first start.
-4. Set `SITE_URL` to your public `https://...` URL and optionally configure `PHISHNET_API_KEYS` for Pro bulk scans.
+4. Set `SITE_URL` to your public `https://...` URL, `CONTACT_EMAIL` to an address you read, and optionally `PHISHNET_API_KEYS` for Pro bulk scans.
+
+### Alert when the site is down
+
+`.github/workflows/uptime.yml` checks the live site about every 30 minutes. If it does not answer, or cannot save results, the check opens a GitHub issue and closes it when the site is well again. To get an email, open the repository on GitHub and choose **Watch → All Activity**.
+
+- It runs only from the `main` branch. Change `SITE_URL` in the file if the address changes.
+- GitHub turns it off after 60 days without activity in the repository. Turn it on again under **Actions → uptime**.
+- Each check wakes the free Render server for about 15 minutes. One service stays within the 750 free hours a month even if it never sleeps.
 
 ---
 

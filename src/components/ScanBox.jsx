@@ -1,7 +1,6 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { scanUrl } from "../api.js";
 import Anatomy from "./Anatomy.jsx";
 import Icon from "./Icon.jsx";
 
@@ -23,29 +22,19 @@ function findLink(text) {
   return link ? link[0].replace(/[.,;!?)"']+$/, "") : text.trim();
 }
 
-export default function ScanBox({ initial = "" }) {
+export default function ScanBox({ initial = "", problem = "" }) {
   const [url, setUrl] = useState(initial);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(problem);
   const navigate = useNavigate();
   const inputRef = useRef(null);
 
-  async function runScan(target) {
-    const trimmed = (target || "").trim();
+  function check(link) {
+    const trimmed = link.trim();
     if (!trimmed) {
       setError("Please paste a website address to check.");
       return;
     }
-    setBusy(true);
-    setError("");
-    try {
-      const report = await scanUrl(trimmed);
-      navigate(`/r/${report.id}`, { state: { report } });
-    } catch (err) {
-      setError(err.message || "Could not scan that link.");
-    } finally {
-      setBusy(false);
-    }
+    navigate("/check", { state: { url: trimmed } });
   }
 
   async function handlePaste() {
@@ -62,12 +51,7 @@ export default function ScanBox({ initial = "" }) {
 
   function handleSubmit(e) {
     e.preventDefault();
-    runScan(url);
-  }
-
-  function handleChipClick(exampleUrl) {
-    setUrl(exampleUrl);
-    runScan(exampleUrl);
+    check(url);
   }
 
   return (
@@ -92,7 +76,6 @@ export default function ScanBox({ initial = "" }) {
               setUrl(e.target.value);
               if (error) setError("");
             }}
-            disabled={busy}
           />
           {!url && navigator.clipboard?.readText && (
             <button type="button" className="paste-btn" onClick={handlePaste}>
@@ -100,19 +83,12 @@ export default function ScanBox({ initial = "" }) {
             </button>
           )}
         </div>
-        <button type="submit" className="btn btn-primary" disabled={busy}>
-          {busy ? "Checking..." : "Check link"}
+        <button type="submit" className="btn btn-primary">
+          Check link
         </button>
       </form>
 
       {url.trim() && <Anatomy value={url} />}
-
-      {busy && (
-        <p className="muted" style={{ marginTop: "12px", marginBottom: 0 }}>
-          Reading the address, the domain&apos;s age, the certificate and the
-          page. This takes up to 10 seconds.
-        </p>
-      )}
 
       {error && (
         <div className="error-banner" role="alert">
@@ -120,7 +96,7 @@ export default function ScanBox({ initial = "" }) {
         </div>
       )}
 
-      {!url.trim() && !busy && (
+      {!url.trim() && (
         <div className="chips">
           <span className="chips-label">Try an example:</span>
           {EXAMPLES.map((ex) => (
@@ -128,7 +104,7 @@ export default function ScanBox({ initial = "" }) {
               key={ex.url}
               type="button"
               className="chip"
-              onClick={() => handleChipClick(ex.url)}
+              onClick={() => check(ex.url)}
             >
               {ex.label}
             </button>

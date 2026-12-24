@@ -210,7 +210,7 @@ def get(scan_id: str) -> dict[str, Any] | None:
     return json.loads(row[0]) if row else None
 
 
-def history(client_id: str, limit: int = 50) -> list[dict[str, Any]]:
+def history(client_id: str, limit: int = 500) -> list[dict[str, Any]]:
     """Return this browser's recent scans, newest first."""
     with _database() as conn:
         rows = _run(
@@ -226,6 +226,15 @@ def clear(client_id: str) -> int:
     """Delete this browser's scans and return how many there were."""
     with _database() as conn:
         return _run(conn, "DELETE FROM scans WHERE client_id = ?", (client_id,)).rowcount
+
+
+def delete(scan_id: str, client_id: str) -> bool:
+    """Delete one of this browser's scans. Return False if it is not theirs or does not exist."""
+    with _database() as conn:
+        gone = _run(
+            conn, "DELETE FROM scans WHERE id = ? AND client_id = ?", (scan_id, client_id)
+        )
+        return gone.rowcount > 0
 
 
 def add_feedback(scan_id: str, client_id: str, label: str, comment: str) -> bool:

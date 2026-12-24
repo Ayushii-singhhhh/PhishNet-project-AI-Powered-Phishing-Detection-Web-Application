@@ -6,7 +6,8 @@ import re
 import secrets
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from collections.abc import Iterable, Iterator
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -35,6 +36,7 @@ _SUPPORTING_POINTS = 6
 # The model already sees the domain's age, so a fairly young domain is not a second opinion.
 _NOT_SUPPORT = {"domain_new"}
 _MODEL_ALONE_LIMIT = 25.0
+_YOUNG_DAYS = 90
 
 _LEVEL_ORDER = {"bad": 0, "warn": 1, "good": 2, "info": 3}
 
@@ -551,7 +553,7 @@ def _assess(
                 key="domain_very_new",
                 days=domain_age,
             )
-        elif domain_age < 90:
+        elif domain_age < _YOUNG_DAYS:
             _add_signal(
                 signals,
                 level="warn",
@@ -582,7 +584,7 @@ def _assess(
             key="new_cert",
         )
 
-    if info.sensitive and not known and (domain_age is None or domain_age < 90):
+    if info.sensitive and not known and (domain_age is None or domain_age < _YOUNG_DAYS):
         _add_signal(
             signals,
             level="bad",
@@ -680,13 +682,60 @@ def _result(future: Future, until: float, default: Any) -> Any:
         return default
 
 
-def _fetch(url: str, until: float) -> netsafe.FetchResult:
-    timed_out = netsafe.FetchResult(False, "timeout", None, None, "", [])
-    return _result(_POOL.submit(netsafe.safe_fetch, url, deadline=until), until, timed_out)
+def _page_result(future: Future, until: float) -> netsafe.FetchResult:
+    return _result(future, until, netsafe.FetchResult(False, "timeout", None, None, "", []))
+
+
+def _as_finished(futures: Iterable[Future], until: float) -> Iterator[Future]:
+    """Yield each check when it finishes, and whatever is left at the deadline."""
+    waiting = set(futures)
+    while waiting:
+        left = max(0.0, until - time.monotonic())
+        done, waiting = wait(waiting, timeout=left, return_when=FIRST_COMPLETED)
+        if not done:
+            done, waiting = waiting, set()
+        yield from done
+
+
+def _step(name: str, status: str, **facts: Any) -> dict[str, Any]:
+    """Describe a finished check: done, warn, bad, or unknown if it could not be measured."""
+    return {"step": name, "status": status, **facts}
+
+
+def _lists_step(urls: list[str]) -> dict[str, Any]:
+    if any(_is_reported(url) for url in urls):
+        return _step("lists", "bad")
+    return _step("lists", "warn" if any(feeds.match(url) for url in urls) else "done")
+
+
+def _age_step(rdap_data: dict[str, Any]) -> dict[str, Any]:
+    days = rdap_data.get("age_days")
+    if days is None:
+        return _step("age", "unknown")
+    return _step("age", "warn" if days < _YOUNG_DAYS else "done", days=days)
+
+
+def _certificate_step(tls: dict[str, Any]) -> dict[str, Any]:
+    if tls.get("verified"):
+        return _step("certificate", "done")
+    return _step("certificate", "warn" if tls.get("reachable") else "unknown")
+
+
+def _page_step(fetch: netsafe.FetchResult) -> dict[str, Any]:
+    return _step("page", "done" if fetch.ok else "unknown")
 
 
 def scan(raw_url: str) -> dict[str, Any]:
     """Run a full phishing scan on raw_url and return the structured report JSON."""
+    *_, last = scan_steps(raw_url)
+    return last["report"]
+
+
+def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
+    """Run a scan, yielding each check as it finishes and then {"report": ...}.
+
+    If the link leads to another site, its checks are yielded again for that site.
+    """
     started = time.monotonic()
     first_until = started + _SCAN_BUDGET_SECONDS * _FIRST_SITE_SHARE
     until = started + _SCAN_BUDGET_SECONDS
@@ -695,18 +744,33 @@ def scan(raw_url: str) -> dict[str, Any]:
     host = _host_of(url)
     registrable = features.split_domain(host)[1]
     forwarded = _follow_redirector(url)
+    yield _step("address", "done")
+    yield _lists_step([url, *forwarded])
 
+    page_url = forwarded[-1] if forwarded else url
+    page_fut = _POOL.submit(netsafe.safe_fetch, page_url, deadline=first_until)
     dns_fut = _POOL.submit(netsafe.dns_resolves, host)
     tls_fut = _POOL.submit(netsafe.tls_info, host, _tls_port(url))
     rdap_fut = _POOL.submit(_lookup_age, host)
-    fetch = _fetch(forwarded[-1] if forwarded else url, first_until)
-    tls = _result(tls_fut, first_until, _UNKNOWN_TLS)
+    for future in _as_finished((tls_fut, rdap_fut, page_fut), first_until):
+        if future is tls_fut:
+            tls = _result(tls_fut, first_until, _UNKNOWN_TLS)
+            yield _certificate_step(tls)
+        elif future is rdap_fut:
+            rdap_data = _result(rdap_fut, first_until, _UNKNOWN_RDAP)
+            yield _age_step(rdap_data)
+        else:
+            fetch = _page_result(page_fut, first_until)
+            page_done = fetch.ok and not _destination_of(url, fetch)
+            if page_done:
+                yield _page_step(fetch)
     dns_ok = _result(dns_fut, first_until, True)
 
     if not had_scheme and not tls.get("reachable") and dns_ok:
         url = f"http://{url[len('https://'):]}"
-        fetch = _fetch(forwarded[-1] if forwarded else url, first_until + 2)
-    rdap_data = _result(rdap_fut, first_until, _UNKNOWN_RDAP)
+        page_url = forwarded[-1] if forwarded else url
+        page_fut = _POOL.submit(netsafe.safe_fetch, page_url, deadline=first_until + 2)
+        fetch = _page_result(page_fut, first_until + 2)
     fetch.redirects = forwarded + fetch.redirects
 
     info = page.inspect(fetch.html)
@@ -727,11 +791,16 @@ def scan(raw_url: str) -> dict[str, Any]:
         dns_fut = _POOL.submit(netsafe.dns_resolves, final_host)
         tls_fut = _POOL.submit(netsafe.tls_info, final_host, _tls_port(final_url))
         rdap_fut = _POOL.submit(_lookup_age, final_host)
+        yield _lists_step([url, *fetch.redirects, final_url])
+        final_tls = _result(tls_fut, until, _UNKNOWN_TLS)
+        yield _certificate_step(final_tls)
+        final_rdap = _result(rdap_fut, until, _UNKNOWN_RDAP)
+        yield _age_step(final_rdap)
         target = _assess(
             final_url,
             fetch=fetch,
-            tls=_result(tls_fut, until, _UNKNOWN_TLS),
-            rdap_data=_result(rdap_fut, until, _UNKNOWN_RDAP),
+            tls=final_tls,
+            rdap_data=final_rdap,
             dns_ok=_result(dns_fut, until, True),
             info=info,
         )
@@ -759,6 +828,9 @@ def scan(raw_url: str) -> dict[str, Any]:
                 site=final_site,
                 shortened=shortened,
             )
+
+    if not page_done:
+        yield _page_step(fetch)
 
     risk = decided.risk
     blocked_hop = next((_host_of(hop) for hop in fetch.redirects if _is_reported(hop)), None)
@@ -788,7 +860,7 @@ def scan(raw_url: str) -> dict[str, Any]:
     signals.sort(key=lambda s: (_LEVEL_ORDER.get(s["level"], 99), -s["points"]))
     verified_count = sum(1 for ev in evidence.values() if ev["verified"])
 
-    return {
+    report = {
         "id": secrets.token_urlsafe(7),
         "created_at": datetime.now(timezone.utc).isoformat(),
         "url": display_url(url),
@@ -821,3 +893,4 @@ def scan(raw_url: str) -> dict[str, Any]:
         },
         "features": evidence,
     }
+    yield {"report": report}

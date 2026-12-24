@@ -9,14 +9,15 @@ export default function Home() {
 
   return (
     <>
-      <section className="hero">
+      {/* Coming back from a check, people want the box at once. */}
+      <section className={state?.url ? "hero still" : "hero"}>
         <h1>Paste the link. See where it really goes.</h1>
         <p className="hero-lead">
           Got a link by SMS, WhatsApp or email and not sure about it? Paste it
           below before you tap — PhishNet inspects the real domain, registration
           age, TLS certificate, and page signals.
         </p>
-        <ScanBox initial={state?.url || ""} />
+        <ScanBox initial={state?.url} problem={state?.error} />
       </section>
 
       <section className="band-3" aria-label="How to read a link">

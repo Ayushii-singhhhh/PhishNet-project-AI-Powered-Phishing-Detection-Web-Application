@@ -5,9 +5,12 @@ import AetherBackground from "./components/AetherBackground.jsx";
 import Icon from "./components/Icon.jsx";
 import Home from "./pages/Home.jsx";
 import Report from "./pages/Report.jsx";
+import Checking from "./pages/Checking.jsx";
 import History from "./pages/History.jsx";
 import Bulk from "./pages/Bulk.jsx";
 import About from "./pages/About.jsx";
+import Contact from "./pages/Contact.jsx";
+import Privacy from "./pages/Privacy.jsx";
 import NotFound from "./pages/NotFound.jsx";
 
 export function Logo({ className = "brand-mark" }) {
@@ -36,22 +39,32 @@ export function Logo({ className = "brand-mark" }) {
   );
 }
 
-// The menu on phones. Bulk check needs a Pro key, so it is only in the footer there.
-const TABS = [
-  { to: "/", label: "Check a link", icon: "shield" },
-  { to: "/history", label: "History", icon: "clock" },
-  { to: "/about", label: "How it works", icon: "book" },
-];
+// The home page's menu entry, which also stands for the checking screen.
+function HomeLink({ className, children }) {
+  const checking = useLocation().pathname === "/check";
+  return (
+    <NavLink to="/" end className={checking ? `${className} active` : className}>
+      {children}
+    </NavLink>
+  );
+}
 
+// The menu on phones. Bulk check needs a Pro key, so it is only in the footer there.
 function TabBar() {
   return (
     <nav className="tab-bar" aria-label="Primary">
-      {TABS.map(({ to, label, icon }) => (
-        <NavLink key={to} to={to} end={to === "/"} className="tab">
-          <Icon name={icon} size={22} />
-          {label}
-        </NavLink>
-      ))}
+      <HomeLink className="tab">
+        <Icon name="shield" size={22} />
+        Check a link
+      </HomeLink>
+      <NavLink to="/history" className="tab">
+        <Icon name="clock" size={22} />
+        History
+      </NavLink>
+      <NavLink to="/about" className="tab">
+        <Icon name="book" size={22} />
+        How it works
+      </NavLink>
     </nav>
   );
 }
@@ -65,8 +78,11 @@ function ScrollTop() {
 }
 
 export default function App() {
-  // The result page has its own bar on phones and its own closing note.
-  const isResult = useLocation().pathname.startsWith("/r/");
+  const { pathname } = useLocation();
+  const isResult = pathname.startsWith("/r/");
+  const isChecking = pathname === "/check";
+  // These pages have a bar of their own on phones.
+  const ownBar = isResult || isChecking || pathname === "/history";
   return (
     <>
       <AetherBackground />
@@ -75,16 +91,14 @@ export default function App() {
       </a>
       <ScrollTop />
 
-      <header className={isResult ? "site-header wide-only" : "site-header"}>
+      <header className={ownBar ? "site-header wide-only" : "site-header"}>
         <div className="wrap header-inner">
           <Link to="/" className="brand">
             <Logo />
             <span>PhishNet</span>
           </Link>
           <nav className="nav" aria-label="Primary">
-            <NavLink to="/" end className="nav-link">
-              Check a link
-            </NavLink>
+            <HomeLink className="nav-link">Check a link</HomeLink>
             <NavLink to="/history" className="nav-link">
               History
             </NavLink>
@@ -101,15 +115,18 @@ export default function App() {
       <main id="main" className="wrap">
         <Routes>
           <Route path="/" element={<Home />} />
+          <Route path="/check" element={<Checking />} />
           <Route path="/r/:id" element={<Report />} />
           <Route path="/history" element={<History />} />
           <Route path="/bulk" element={<Bulk />} />
           <Route path="/about" element={<About />} />
+          <Route path="/privacy" element={<Privacy />} />
+          <Route path="/contact" element={<Contact />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </main>
 
-      {!isResult && (
+      {!isResult && !isChecking && (
         <footer className="site-footer">
           <div className="wrap footer-inner">
             <span>
@@ -117,13 +134,13 @@ export default function App() {
               that it is a scam. Always verify unexpected requests for logins,
               OTPs, or payments through official channels.
             </span>
-            <span>
-              Privacy: query values are stripped before storage; history is tied
-              only to an anonymous browser ID.
-            </span>
-            <Link to="/bulk" className="phone-only">
-              Bulk check
-            </Link>
+            <nav className="footer-links" aria-label="More">
+              <Link to="/bulk" className="phone-only">
+                Bulk check
+              </Link>
+              <Link to="/privacy">Privacy policy</Link>
+              <Link to="/contact">Contact</Link>
+            </nav>
           </div>
         </footer>
       )}

@@ -5,12 +5,14 @@ from __future__ import annotations
 import csv
 import io
 import ipaddress
+import json
 import logging
 import os
 import re
 import threading
 import time
 from collections import defaultdict, deque
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from html import escape
@@ -19,7 +21,14 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -72,6 +81,10 @@ def _client_ip_header() -> str:
     if configured is not None:
         return configured.strip()
     return "true-client-ip" if os.environ.get("RENDER") else ""
+
+
+def _contact_email() -> str:
+    return os.environ.get("CONTACT_EMAIL", "").strip()
 
 
 def _free_scans_per_minute() -> int:
@@ -169,6 +182,8 @@ def _valid_client_id(raw: str | None) -> str:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
+    if os.environ.get("RENDER") and not _contact_email():
+        _log.warning("CONTACT_EMAIL is not set: the contact page has no address on it")
     scanner.get_model()
     feeds.start()
     yield
@@ -226,20 +241,44 @@ def health() -> dict[str, str]:
     return {"status": "ok", "saving": db.status()}
 
 
-@app.post("/api/scan")
+@app.get("/api/contact")
+def contact() -> dict[str, str]:
+    return {"email": _contact_email()}
+
+
+def _scan_events(raw_url: str, client_id: str) -> Iterator[str]:
+    """Send each check as it finishes, then the saved report.
+
+    When the visitor cancels, the server stops reading this and nothing is saved.
+    """
+    for event in scanner.scan_steps(raw_url):
+        if "report" in event:
+            event["report"]["saved"] = db.save(event["report"], client_id)
+        yield f"data: {json.dumps(event)}\n\n"
+
+
+@app.post("/api/scan", response_model=None)
 def scan_url(
     payload: ScanRequest,
     request: Request,
+    accept: str = Header(default=""),
     x_client_id: str | None = Header(default=None),
-) -> dict[str, Any]:
+) -> dict[str, Any] | StreamingResponse:
     _check_rate_limit(_client_ip(request), _free_scans_per_minute())
+    client_id = _valid_client_id(x_client_id)
     try:
+        if "text/event-stream" in accept:
+            scanner.normalize(payload.url)  # a bad link is refused before the stream starts
+            return StreamingResponse(
+                _scan_events(payload.url, client_id),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
+            )
         report = scanner.scan(payload.url)
     except scanner.InvalidUrl as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    saved = db.save(report, _valid_client_id(x_client_id))
-    return {**report, "saved": saved}
+    return {**report, "saved": db.save(report, client_id)}
 
 
 @app.get("/api/report/{scan_id}")
@@ -282,6 +321,15 @@ def delete_history(x_client_id: str | None = Header(default=None)) -> dict[str, 
     if not cid:
         return {"deleted": 0}
     return {"deleted": db.clear(cid)}
+
+
+@app.delete("/api/history/{scan_id}")
+def delete_one(scan_id: str, x_client_id: str | None = Header(default=None)) -> dict[str, bool]:
+    cid = _valid_client_id(x_client_id)
+    # Bulk scans belong to nobody, so a missing ID must not match them.
+    if not cid or not _REPORT_ID_RE.match(scan_id) or not db.delete(scan_id, cid):
+        raise HTTPException(status_code=404, detail="Report not found.")
+    return {"ok": True}
 
 
 def _scan_one_for_bulk(raw_url: str) -> dict[str, Any]:
@@ -387,7 +435,7 @@ def robots_txt(request: Request) -> str:
 @app.get("/sitemap.xml")
 def sitemap_xml(request: Request) -> Response:
     site = _site_url(request)
-    urls = [f"{site}/", f"{site}/about", f"{site}/bulk"]
+    urls = [f"{site}/{page}" for page in ("", "about", "bulk", "privacy", "contact")]
     entries = "".join(f"<url><loc>{u}</loc></url>" for u in urls)
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'

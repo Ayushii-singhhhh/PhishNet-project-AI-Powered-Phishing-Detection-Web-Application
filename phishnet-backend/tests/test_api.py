@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,7 +14,7 @@ from app import db, main, scanner
 
 @pytest.fixture
 def client(web, monkeypatch: pytest.MonkeyPatch, tmp_path):
-    for name in ("RENDER", "CLIENT_IP_HEADER", "SITE_URL", "DATABASE_URL"):
+    for name in ("RENDER", "CLIENT_IP_HEADER", "SITE_URL", "DATABASE_URL", "CONTACT_EMAIL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PHISHNET_DB", str(tmp_path / "test.db"))
     monkeypatch.setenv("PHISHNET_API_KEYS", "secret")
@@ -100,6 +101,67 @@ def test_report_and_history_round_trip(client) -> None:
     assert client.get(f"/api/report/{report['id']}").json() == report
     assert [i["id"] for i in client.get("/api/history", headers=mine).json()["items"]] == [report["id"]]
     assert client.get("/api/history", headers={"X-Client-Id": "b" * 20}).json() == {"items": []}
+
+
+LIVE = {"Accept": "text/event-stream", "X-Client-Id": "a" * 20}
+
+
+def test_live_progress_ends_with_the_saved_report(client) -> None:
+    response = client.post("/api/scan", json={"url": "https://example.com"}, headers=LIVE)
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "no-store" in response.headers["cache-control"]
+    events = [json.loads(e.removeprefix("data: ")) for e in response.text.split("\n\n") if e]
+    assert {e["step"] for e in events[:-1]} == {"address", "lists", "age", "certificate", "page"}
+    report = events[-1]["report"]
+    assert report.pop("saved") is True
+    assert client.get(f"/api/report/{report['id']}").json() == report
+    assert len(client.get("/api/history", headers=LIVE).json()["items"]) == 1
+
+
+def test_live_progress_has_the_same_limits(client) -> None:
+    bad = client.post("/api/scan", json={"url": "mailto:a@b.com"}, headers=LIVE)
+    assert bad.status_code == 422 and "http" in bad.json()["detail"]
+    assert scan_codes(client, [LIVE] * 8) == [200] * 7 + [429]
+
+
+def test_cancelled_scan_is_not_saved(client) -> None:
+    events = main._scan_events("https://example.com", "a" * 20)
+    next(events)
+    events.close()
+    assert client.get("/api/history", headers=LIVE).json() == {"items": []}
+
+
+def test_delete_one_check(client) -> None:
+    mine, other = {"X-Client-Id": "a" * 20}, {"X-Client-Id": "b" * 20}
+    ids = [
+        client.post("/api/scan", json={"url": "https://example.com"}, headers=mine).json()["id"]
+        for _ in range(2)
+    ]
+    path = f"/api/history/{ids[0]}"
+    assert client.delete(path, headers=other).status_code == 404
+    assert client.delete(path, headers=mine).json() == {"ok": True}
+    assert client.delete(path, headers=mine).status_code == 404
+    assert [i["id"] for i in client.get("/api/history", headers=mine).json()["items"]] == [ids[1]]
+
+
+def test_nobody_can_delete_a_bulk_scan(client) -> None:
+    pro = {"X-API-Key": "secret"}
+    bulk = client.post("/api/bulk", json={"urls": ["https://a.com"]}, headers=pro).json()
+    scan_id = bulk["results"][0]["id"]
+    assert client.delete(f"/api/history/{scan_id}").status_code == 404
+    assert client.get(f"/api/report/{scan_id}").status_code == 200
+
+
+def test_contact_address_comes_from_the_settings(client, monkeypatch) -> None:
+    assert client.get("/api/contact").json() == {"email": ""}
+    monkeypatch.setenv("CONTACT_EMAIL", " help@example.com ")
+    assert client.get("/api/contact").json() == {"email": "help@example.com"}
+
+
+def test_sitemap_lists_the_public_pages(client) -> None:
+    xml = client.get("/sitemap.xml").text
+    assert "<loc>http://testserver/</loc>" in xml
+    assert "/privacy</loc>" in xml and "/contact</loc>" in xml
 
 
 def test_feedback(client) -> None:

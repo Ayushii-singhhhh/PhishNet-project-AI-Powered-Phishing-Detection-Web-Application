@@ -85,6 +85,16 @@ def test_clear_only_removes_my_scans(store: str) -> None:
     assert db.history("me") == [] and db.get("c")
 
 
+def test_delete_one_only_if_it_is_mine(store: str) -> None:
+    db.save(report("mine"), "me")
+    db.save(report("theirs"), "them")
+    db.add_feedback("mine", "me", "phishing", "")
+    assert db.delete("theirs", "me") is False and db.get("theirs")
+    assert db.delete("mine", "me") is True and db.get("mine") is None
+    assert feedback_rows() == []
+    assert db.delete("mine", "me") is False
+
+
 def test_old_scans_are_deleted(store: str) -> None:
     db.save(report("fresh", days_old=89), "me")
     db.save(report("expired", days_old=91), "me")

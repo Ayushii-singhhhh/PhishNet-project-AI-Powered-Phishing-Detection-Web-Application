@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { getModelInfo } from "../api.js";
 import useTitle from "../lib/useTitle.js";
@@ -177,7 +178,8 @@ export default function About() {
               is keyed only to a random anonymous browser ID. Reports are
               deleted after 90 days, or sooner if you clear your history.
               If you tell us whether a result was right, your answer is saved
-              with that report and deleted with it.
+              with that report and deleted with it. The{" "}
+              <Link to="/privacy">privacy policy</Link> has the details.
             </p>
           </details>
         </div>

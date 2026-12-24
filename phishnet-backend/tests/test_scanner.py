@@ -187,3 +187,51 @@ def test_findings_name_the_site_they_describe(scam) -> None:
 def test_real_site_is_named(web) -> None:
     signals = scanner.scan("https://www.amazon.in/")["signals"]
     assert [s["facts"]["brand"] for s in signals if s["key"] == "well_known_site"] == ["Amazon"]
+
+
+def steps(url: str) -> dict[str, dict]:
+    """Every live progress step of a scan, with the last word on each."""
+    *progress, last = scanner.scan_steps(url)
+    assert "report" in last and all("report" not in event for event in progress)
+    return {event.pop("step"): event for event in progress}
+
+
+def test_progress_of_an_ordinary_site(web) -> None:
+    done = {"status": "done"}
+    assert steps("https://example.com/") == {
+        "address": done,
+        "lists": done,
+        "age": {"status": "done", "days": 4000},
+        "certificate": done,
+        "page": done,
+    }
+
+
+def test_progress_shows_what_is_wrong(scam, monkeypatch) -> None:
+    monkeypatch.setattr(feeds, "match", lambda url: feeds.Match("OpenPhish", exact=True))
+    monkeypatch.setattr(
+        netsafe, "tls_info", lambda host, port=443: {"reachable": True, "verified": False}
+    )
+    scam.down.add(SCAM)
+    assert steps(SCAM) == {
+        "address": {"status": "done"},
+        "lists": {"status": "bad"},
+        "age": {"status": "warn", "days": 3},
+        "certificate": {"status": "warn"},
+        "page": {"status": "unknown"},
+    }
+
+
+def test_progress_follows_the_link_to_where_it_ends(scam) -> None:
+    scam.redirects["https://bit.ly/x"] = [SCAM]
+    events = [e for e in scanner.scan_steps("https://bit.ly/x") if "step" in e]
+    assert [e["days"] for e in events if e["step"] == "age"] == [4000, 3]
+    assert [e["step"] for e in events].count("page") == 1 and events[-1]["step"] == "page"
+
+
+def test_slow_checks_do_not_hold_up_the_progress(web, monkeypatch) -> None:
+    monkeypatch.setattr(scanner, "_SCAN_BUDGET_SECONDS", 0.6)
+    monkeypatch.setattr(scanner.rdap, "lookup", lambda domain: time.sleep(2))
+    started = time.monotonic()
+    assert steps("https://example.com/")["age"] == {"status": "unknown"}
+    assert time.monotonic() - started < 1.5

@@ -16,6 +16,7 @@ import { copyLink, shareReport, whatsappLink } from "../lib/share.js";
 import Anatomy from "./Anatomy.jsx";
 import Feedback from "./Feedback.jsx";
 import Icon from "./Icon.jsx";
+import StatusIcon from "./StatusIcon.jsx";
 
 const VERDICTS = {
   phishing: {
@@ -58,10 +59,8 @@ function Findings({ items }) {
   return (
     <ul className="reasons">
       {items.map((item) => (
-        <li key={item.title} className={`reason ${item.level}`}>
-          <span className="reason-icon">
-            <Icon name={item.level} size={16} />
-          </span>
+        <li key={item.title} className="reason">
+          <StatusIcon tone={item.level} />
           <div>
             <div className="reason-title">{item.title}</div>
             {item.detail && <div className="reason-detail">{item.detail}</div>}
