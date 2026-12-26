@@ -1,3 +1,5 @@
+import en from "./text/en.js";
+
 const CLIENT_ID_KEY = "phishnet_client_id";
 const PRO_KEY_STORAGE = "phishnet_pro_key";
 
@@ -53,8 +55,13 @@ export function setProKey(key) {
   }
 }
 
-const NO_CONNECTION =
-  "Cannot reach the PhishNet server. Please check your connection and try again.";
+const STATUS_CODES = { 404: "not_found", 429: "too_many", 503: "storage" };
+
+// The code picks the text people read, see errorText in plain.js. Bulk check is only in
+// English and shows the message.
+function problem(code, message = en.errors[code]) {
+  return Object.assign(new Error(message), { code });
+}
 
 async function send(path, options = {}) {
   const { headers = {}, body, ...rest } = options;
@@ -74,22 +81,14 @@ async function send(path, options = {}) {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
-    throw new Error(NO_CONNECTION);
+    throw problem("no_connection");
   }
 
   if (!response.ok) {
-    let message = `Request failed (${response.status})`;
-    try {
-      const errJson = await response.json();
-      if (errJson && typeof errJson.detail === "string") {
-        message = errJson.detail;
-      }
-    } catch {
-      // Keep status-based fallback message.
-    }
-    const error = new Error(message);
-    error.status = response.status;
-    throw error;
+    const answer = await response.json().catch(() => ({}));
+    const code = answer.code || STATUS_CODES[response.status] || "failed";
+    const message = typeof answer.detail === "string" ? answer.detail : undefined;
+    throw problem(code, message);
   }
 
   return response;
@@ -111,7 +110,7 @@ export async function scanUrl(url, { onStep, signal }) {
   let text = "";
   for (;;) {
     const { done, value } = await reader.read().catch(() => ({ done: true }));
-    if (done) throw new Error("The check stopped before it was finished. Please try again.");
+    if (done) throw problem("stopped");
     const events = (text + value).split("\n\n");
     text = events.pop(); // the start of an event that is still arriving
     for (const event of events) {

@@ -3,6 +3,8 @@ import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
 
 import AetherBackground from "./components/AetherBackground.jsx";
 import Icon from "./components/Icon.jsx";
+import LanguageButton from "./components/LanguageButton.jsx";
+import { t, useLanguage } from "./lib/language.js";
 import Home from "./pages/Home.jsx";
 import Report from "./pages/Report.jsx";
 import Checking from "./pages/Checking.jsx";
@@ -49,21 +51,21 @@ function HomeLink({ className, children }) {
   );
 }
 
-// The menu on phones. Bulk check needs a Pro key, so it is only in the footer there.
+// The menu on phones.
 function TabBar() {
   return (
-    <nav className="tab-bar" aria-label="Primary">
+    <nav className="tab-bar" aria-label={t.menu.label}>
       <HomeLink className="tab">
         <Icon name="shield" size={22} />
-        Check a link
+        {t.menu.check}
       </HomeLink>
       <NavLink to="/history" className="tab">
         <Icon name="clock" size={22} />
-        History
+        {t.menu.history}
       </NavLink>
       <NavLink to="/about" className="tab">
         <Icon name="book" size={22} />
-        How it works
+        {t.menu.about}
       </NavLink>
     </nav>
   );
@@ -78,6 +80,7 @@ function ScrollTop() {
 }
 
 export default function App() {
+  useLanguage(); // everything is drawn again when the visitor switches
   const { pathname } = useLocation();
   const isResult = pathname.startsWith("/r/");
   const isChecking = pathname === "/check";
@@ -87,7 +90,7 @@ export default function App() {
     <>
       {!isChecking && <AetherBackground />}
       <a className="skip" href="#main">
-        Skip to content
+        {t.menu.skip}
       </a>
       <ScrollTop />
 
@@ -97,18 +100,16 @@ export default function App() {
             <Logo />
             <span>PhishNet</span>
           </Link>
-          <nav className="nav" aria-label="Primary">
-            <HomeLink className="nav-link">Check a link</HomeLink>
+          <nav className="nav" aria-label={t.menu.label}>
+            <HomeLink className="nav-link">{t.menu.check}</HomeLink>
             <NavLink to="/history" className="nav-link">
-              History
-            </NavLink>
-            <NavLink to="/bulk" className="nav-link">
-              Bulk check
+              {t.menu.history}
             </NavLink>
             <NavLink to="/about" className="nav-link">
-              How it works
+              {t.menu.about}
             </NavLink>
           </nav>
+          <LanguageButton />
         </div>
       </header>
 
@@ -118,6 +119,7 @@ export default function App() {
           <Route path="/check" element={<Checking />} />
           <Route path="/r/:id" element={<Report />} />
           <Route path="/history" element={<History />} />
+          {/* Not in the menu: it needs a key, and nobody has one yet. */}
           <Route path="/bulk" element={<Bulk />} />
           <Route path="/about" element={<About />} />
           <Route path="/privacy" element={<Privacy />} />
@@ -129,17 +131,10 @@ export default function App() {
       {!isResult && !isChecking && (
         <footer className="site-footer">
           <div className="wrap footer-inner">
-            <span>
-              PhishNet estimates risk. It cannot prove that a website is safe or
-              that it is a scam. Always verify unexpected requests for logins,
-              OTPs, or payments through official channels.
-            </span>
-            <nav className="footer-links" aria-label="More">
-              <Link to="/bulk" className="phone-only">
-                Bulk check
-              </Link>
-              <Link to="/privacy">Privacy policy</Link>
-              <Link to="/contact">Contact</Link>
+            <span>{t.menu.note}</span>
+            <nav className="footer-links" aria-label={t.menu.more}>
+              <Link to="/privacy">{t.menu.privacy}</Link>
+              <Link to="/contact">{t.menu.contact}</Link>
             </nav>
           </div>
         </footer>

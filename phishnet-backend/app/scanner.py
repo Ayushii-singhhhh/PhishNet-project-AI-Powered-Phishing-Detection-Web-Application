@@ -101,7 +101,14 @@ FEATURE_TEXT: dict[str, tuple[str | None, str | None, str | None]] = {
 
 
 class InvalidUrl(ValueError):
-    """Raised when a user-supplied URL fails validation."""
+    """Raised when a user-supplied URL fails validation.
+
+    The website has its own text for each code, in every language: errors in src/text/.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def get_model() -> PhishModel:
@@ -117,28 +124,28 @@ def normalize(raw: str) -> str:
     """Validate and normalize a user-supplied URL, raising InvalidUrl on bad input."""
     text = (raw or "").strip()
     if not text:
-        raise InvalidUrl("Please enter a URL to scan.")
+        raise InvalidUrl("empty", "Please enter a URL to scan.")
     if len(text) > 2048:
-        raise InvalidUrl("URL is too long (maximum 2048 characters).")
+        raise InvalidUrl("too_long", "URL is too long (maximum 2048 characters).")
     if re.search(r"[\s'\"<>]", text):
-        raise InvalidUrl("URL cannot contain spaces, quotes, or angle brackets.")
+        raise InvalidUrl("bad_characters", "URL cannot contain spaces, quotes, or angle brackets.")
 
     if _NON_WEB_SCHEME_RE.match(text):
-        raise InvalidUrl("Only http:// and https:// URLs are supported.")
+        raise InvalidUrl("not_web", "Only http:// and https:// URLs are supported.")
     if "://" not in text:
         if text.startswith("//"):
-            raise InvalidUrl("Please enter a valid http:// or https:// URL.")
+            raise InvalidUrl("not_an_address", "Please enter a valid http:// or https:// URL.")
         text = f"https://{text}"
 
     try:
         parsed = urlsplit(text)
         _ = parsed.port
     except ValueError as exc:
-        raise InvalidUrl("URL contains an invalid port.") from exc
+        raise InvalidUrl("not_an_address", "URL contains an invalid port.") from exc
 
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
-        raise InvalidUrl("Only http:// and https:// URLs are supported.")
+        raise InvalidUrl("not_web", "Only http:// and https:// URLs are supported.")
 
     host = (parsed.hostname or "").strip().lower()
     netloc = parsed.netloc
@@ -146,11 +153,11 @@ def normalize(raw: str) -> str:
         try:
             ascii_host = host.encode("idna").decode("ascii")
         except UnicodeError as exc:
-            raise InvalidUrl("Please enter a valid domain name or IP address.") from exc
+            raise InvalidUrl("not_an_address", "Please enter a valid domain name or IP address.") from exc
         netloc = f"{ascii_host}:{parsed.port}" if parsed.port else ascii_host
         host = ascii_host
     if not host or ("." not in host and not features.is_ip(host)):
-        raise InvalidUrl("Please enter a valid domain name or IP address.")
+        raise InvalidUrl("not_an_address", "Please enter a valid domain name or IP address.")
 
     return urlunsplit((scheme, netloc, parsed.path, parsed.query, ""))
 

@@ -1,3 +1,4 @@
+import { t } from "../lib/language.js";
 import { parseAddress } from "../lib/url.js";
 
 function truncateTail(tail) {
@@ -5,7 +6,12 @@ function truncateTail(tail) {
   return tail.length > 42 ? `${tail.slice(0, 42)}...` : tail;
 }
 
-export default function Anatomy({ value, domain, tone = "", subCaption = "anyone can add this" }) {
+export default function Anatomy({
+  value,
+  domain,
+  tone = "",
+  subCaption = t.address.anyoneCanAdd,
+}) {
   const parsed = parseAddress(value, domain);
   if (!parsed || !parsed.host) {
     return null;
@@ -18,13 +24,13 @@ export default function Anatomy({ value, domain, tone = "", subCaption = "anyone
     <div
       className="anatomy"
       role="group"
-      aria-label={`URL breakdown: real owner is ${parsed.domain}`}
+      aria-label={t.address.label(parsed.domain)}
     >
       {parsed.scheme && (
         <span className="seg muted">
           <span className="seg-text">{parsed.scheme}</span>
           <span className="seg-cap">
-            {isHttps ? "encrypted" : "not encrypted"}
+            {isHttps ? t.address.encrypted : t.address.notEncrypted}
           </span>
         </span>
       )}
@@ -32,7 +38,7 @@ export default function Anatomy({ value, domain, tone = "", subCaption = "anyone
       {parsed.userinfo && (
         <span className="seg userinfo">
           <span className="seg-text">{parsed.userinfo}@</span>
-          <span className="seg-cap">hides the real site</span>
+          <span className="seg-cap">{t.address.hidesSite}</span>
         </span>
       )}
 
@@ -46,21 +52,21 @@ export default function Anatomy({ value, domain, tone = "", subCaption = "anyone
       <span className={`seg owner${ownerToneClass}`}>
         <span className="seg-text">{parsed.domain}</span>
         <span className="seg-cap">
-          {parsed.isIp ? "bare IP number" : "real owner"}
+          {parsed.isIp ? t.address.ipNumber : t.address.owner}
         </span>
       </span>
 
       {parsed.port && (
         <span className="seg muted">
           <span className="seg-text">:{parsed.port}</span>
-          <span className="seg-cap">port</span>
+          <span className="seg-cap">{t.address.port}</span>
         </span>
       )}
 
       {parsed.tail && (
         <span className="seg muted">
           <span className="seg-text">{truncateTail(parsed.tail)}</span>
-          <span className="seg-cap">page</span>
+          <span className="seg-cap">{t.address.page}</span>
         </span>
       )}
     </div>

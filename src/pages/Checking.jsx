@@ -6,29 +6,16 @@ import Icon from "../components/Icon.jsx";
 import Radar from "../components/Radar.jsx";
 import { VERDICTS } from "../components/ReportView.jsx";
 import StatusIcon from "../components/StatusIcon.jsx";
+import { t } from "../lib/language.js";
 import { age } from "../lib/plain.js";
 import useTitle from "../lib/useTitle.js";
 
-const STEPS = [
-  ["address", "Reading the address"],
-  ["lists", "Checking scam lists"],
-  ["age", "Website age"],
-  ["certificate", "Security certificate"],
-  ["page", "Looking at the page"],
-];
-
-const OUTCOMES = {
-  lists: { bad: "On a scam list", warn: "Site was reported" },
-  age: { unknown: "Not known" },
-  certificate: { warn: "Not valid", unknown: "None found" },
-  page: { unknown: "No answer" },
-};
-
+const STEPS = ["address", "lists", "age", "certificate", "page"];
 const SHOW_FOUND_MS = 900; // long enough to read the verdict
 const SLOW_START_MS = 4000;
 
-function Step({ name, label, result, started }) {
-  let value = started ? "Checking" : "Next";
+function Step({ name, result, started }) {
+  let value = started ? t.checking.now : t.checking.next;
   let icon = (
     <svg className={started ? "step-ring spinning" : "step-ring"} viewBox="0 0 24 24">
       <circle cx="12" cy="12" r="10.75" />
@@ -37,20 +24,23 @@ function Step({ name, label, result, started }) {
   );
   if (result) {
     const { status, days } = result;
-    value = days === undefined ? OUTCOMES[name]?.[status] || "Done" : `${age(days)} old`;
+    value =
+      days === undefined
+        ? t.checking.outcomes[name]?.[status] || t.checking.done
+        : t.checking.old(age(days));
     icon = <StatusIcon tone={status === "done" ? "good" : status} />;
   }
   return (
     <li className={`check-step ${result ? result.status : started ? "now" : "next"}`}>
       {icon}
-      <span>{label}</span>
+      <span>{t.checking.steps[name]}</span>
       <span className="check-value">{value}</span>
     </li>
   );
 }
 
 export default function Checking() {
-  useTitle("Checking a link — PhishNet");
+  useTitle(`${t.checking.title} — PhishNet`);
   const navigate = useNavigate();
   const url = useLocation().state?.url;
   const [results, setResults] = useState({});
@@ -73,12 +63,12 @@ export default function Checking() {
     })
       .then((report) => {
         if (signal.aborted) return;
-        setVerdict(VERDICTS[report.verdict?.id] || VERDICTS.unreachable);
+        setVerdict(VERDICTS[report.verdict?.id] ? report.verdict.id : "unreachable");
         const open = () => navigate(`/r/${report.id}`, { replace: true, state: { report } });
         timers.push(setTimeout(open, SHOW_FOUND_MS));
       })
       .catch((err) => {
-        if (!signal.aborted) navigate("/", { replace: true, state: { url, error: err.message } });
+        if (!signal.aborted) navigate("/", { replace: true, state: { url, error: { code: err.code } } });
       });
 
     return () => {
@@ -91,45 +81,42 @@ export default function Checking() {
 
   const cancel = () => navigate("/", { replace: true, state: { url } });
   const finished = Object.keys(results).length;
-  let note = "Usually a few seconds. The link never opens on your device.";
-  if (slow && finished === 0) {
-    note = "Our server is waking up. This can take a minute if nobody has used it for a while.";
-  }
-  if (verdict) note = "Opening the result…";
+  let { note } = t.checking;
+  if (slow && finished === 0) note = t.checking.slow;
+  if (verdict) note = t.checking.opening;
 
   return (
     <>
       <div className="result-bar">
-        <button type="button" className="icon-btn" aria-label="Stop and go back" onClick={cancel}>
+        <button type="button" className="icon-btn" aria-label={t.checking.stop} onClick={cancel}>
           <Icon name="back" size={24} />
         </button>
-        <span className="result-bar-title">Checking</span>
+        <span className="result-bar-title">{t.checking.bar}</span>
       </div>
 
       <section className="checking">
-        <Radar tone={verdict?.tone || "looking"} />
+        <Radar tone={verdict ? VERDICTS[verdict].tone : "looking"} />
         <div>
           <p className="checked-link">
             <Icon name="link" size={18} />
             <span className="mono">{url}</span>
           </p>
-          <h1>{verdict ? verdict.headline : "Checking this link…"}</h1>
+          <h1>{verdict ? t.verdicts[verdict].headline : t.checking.heading}</h1>
           <p className="checking-note" role="status">
             {note}
           </p>
           <ol className="check-steps">
-            {STEPS.map(([name, label], i) => (
+            {STEPS.map((name, i) => (
               <Step
                 key={name}
                 name={name}
-                label={label}
                 result={results[name]}
                 started={i === 0 || finished > 0}
               />
             ))}
           </ol>
           <button type="button" className="btn btn-plain" onClick={cancel}>
-            Cancel
+            {t.checking.cancel}
           </button>
         </div>
       </section>

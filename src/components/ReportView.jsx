@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { getProKey } from "../api.js";
+import { t } from "../lib/language.js";
 import {
   age,
   findings,
@@ -17,46 +18,35 @@ import { copyLink, shareReport, whatsappLink } from "../lib/share.js";
 import Anatomy from "./Anatomy.jsx";
 import Feedback from "./Feedback.jsx";
 import Icon from "./Icon.jsx";
+import LanguageButton from "./LanguageButton.jsx";
+import { Rich } from "./Prose.jsx";
 import StatusIcon from "./StatusIcon.jsx";
 
 export const VERDICTS = {
-  phishing: {
-    tone: "bad",
-    icon: "bad",
-    headline: "Don't open this link",
-    status: (r) => `Likely phishing · Risk ${r.risk} of 100`,
-  },
-  suspicious: {
-    tone: "warn",
-    icon: "warn",
-    headline: "Be careful with this link",
-    status: (r) => `Suspicious · Risk ${r.risk} of 100`,
-  },
-  safe: {
-    tone: "safe",
-    icon: "good",
-    headline: "Looks safe",
-    status: (r, why) =>
-      `${why.length ? "No strong warning signs" : "No warning signs"} · Risk ${r.risk} of 100`,
-  },
-  unreachable: {
-    tone: "none",
-    icon: "unknown",
-    headline: "We couldn't check this link",
-    status: (r) =>
-      (isDeadEnd(r) ? "Destination unknown" : "Site didn't answer") +
-      (r.risk >= 30 ? " · Some warning signs" : ""),
-  },
+  phishing: { tone: "bad", icon: "bad" },
+  suspicious: { tone: "warn", icon: "warn" },
+  safe: { tone: "safe", icon: "good" },
+  unreachable: { tone: "none", icon: "unknown" },
 };
 
-const WHY_HEADING = { safe: "Worth knowing", unreachable: "Warning signs" };
+const LEVELS = ["bad", "warn", "good", "info"];
 
-const GROUPS = [
-  ["bad", "Red flags"],
-  ["warn", "Worth a closer look"],
-  ["good", "Good signs"],
-  ["info", "For your information"],
-];
+function status(report, verdict, why) {
+  const risk = t.result.risk(report.risk);
+  if (verdict === "unreachable") {
+    const what = isDeadEnd(report) ? t.result.unknownDestination : t.result.noAnswer;
+    return report.risk >= 30 ? `${what} · ${t.result.someSigns}` : what;
+  }
+  if (verdict === "safe") {
+    return `${why.length > 0 ? t.result.noStrongSigns : t.result.noSigns} · ${risk}`;
+  }
+  return `${t.verdicts[verdict].label} · ${risk}`;
+}
+
+function whyHeading(verdict) {
+  if (verdict === "safe") return t.result.worthKnowing;
+  return verdict === "unreachable" ? t.result.warningSigns : t.result.why;
+}
 
 function Findings({ items }) {
   return (
@@ -79,10 +69,11 @@ function Destination({ report, tone }) {
   const judgedTarget = destination && judgedSite(report) === destination.domain;
   const brand = findings(report).find((f) => f.facts?.brand && f.facts.official);
   const imitates = brand && ["brand_impersonation", "page_brand"].includes(brand.key);
-  const prefix = imitates ? "fake prefix" : tone === "safe" ? "part of site" : undefined;
+  const { fakePrefix, partOfSite } = t.address;
+  const prefix = imitates ? fakePrefix : tone === "safe" ? partOfSite : undefined;
   return (
     <section className="card">
-      <h2>Where it really goes</h2>
+      <h2>{t.result.whereItGoes}</h2>
       <Anatomy
         value={report.url}
         domain={report.domain}
@@ -91,7 +82,7 @@ function Destination({ report, tone }) {
       />
       {destination && (
         <>
-          <p className="card-text">It then sends you to:</p>
+          <p className="card-text">{t.result.thenSendsYou}</p>
           <Anatomy
             value={destination.url}
             domain={destination.domain}
@@ -102,33 +93,31 @@ function Destination({ report, tone }) {
       )}
       {brand && (
         <p className="card-text">
-          {imitates ? `This is not ${brand.facts.brand}.` : `This may not be ${brand.facts.brand}.`}{" "}
-          The {imitates ? "real" : "main"} {brand.facts.brand} website is {brand.facts.official}.
+          {(imitates ? t.result.isNot : t.result.mayNotBe)(brand.facts.brand)}{" "}
+          {(imitates ? t.result.realSite : t.result.mainSite)(brand.facts.brand, brand.facts.official)}
         </p>
       )}
     </section>
   );
 }
 
-function Steps({ tone, children }) {
-  return <ol className={`todo ${tone}`}>{children}</ol>;
-}
-
 function WhatToDo({ verdict }) {
-  if (verdict === "phishing") {
-    return (
-      <section className="card">
-        <h2>What to do now</h2>
-        <Steps tone="bad">
-          <li>Don&apos;t enter your password, OTP, UPI PIN or card details.</li>
-          <li>Already typed something? Change that password and call your bank now.</li>
-          <li>
-            Lost money in India? Call the cybercrime helpline 1930, or report at cybercrime.gov.in.
+  const steps = t.result.steps[verdict];
+  if (!steps) return null;
+  return (
+    <section className="card">
+      <h2>{t.result.todo}</h2>
+      <ol className={`todo ${VERDICTS[verdict].tone}`}>
+        {steps.map((step) => (
+          <li key={step}>
+            <Rich text={step} />
           </li>
-        </Steps>
+        ))}
+      </ol>
+      {verdict === "phishing" && (
         <div className="pair">
           <a className="btn btn-danger" href="tel:1930">
-            <Icon name="phone" size={18} /> Call 1930
+            <Icon name="phone" size={18} /> {t.result.call}
           </a>
           <a
             className="btn btn-danger-plain"
@@ -136,40 +125,12 @@ function WhatToDo({ verdict }) {
             target="_blank"
             rel="noopener noreferrer"
           >
-            Report online
+            {t.result.reportOnline}
           </a>
         </div>
-      </section>
-    );
-  }
-  if (verdict === "suspicious") {
-    return (
-      <section className="card">
-        <h2>What to do now</h2>
-        <Steps tone="warn">
-          <li>Don&apos;t sign in or pay through this link.</li>
-          <li>Open the company&apos;s app, or type its address yourself.</li>
-          <li>
-            Already typed something? Change that password and call your bank. Lost money in India?{" "}
-            <a href="tel:1930">Call 1930</a>.
-          </li>
-        </Steps>
-      </section>
-    );
-  }
-  if (verdict === "unreachable") {
-    return (
-      <section className="card">
-        <h2>What to do now</h2>
-        <Steps tone="none">
-          <li>Look for spelling mistakes in the address.</li>
-          <li>Weren&apos;t expecting this link? Don&apos;t open it.</li>
-          <li>Try again later. The site may be down, removed or blocking checks.</li>
-        </Steps>
-      </section>
-    );
-  }
-  return null;
+      )}
+    </section>
+  );
 }
 
 function Actions({ report }) {
@@ -193,7 +154,7 @@ function Actions({ report }) {
           target="_blank"
           rel="noopener noreferrer"
         >
-          <Icon name="share" size={18} /> Warn others on WhatsApp
+          <Icon name="share" size={18} /> {t.result.warnOthers}
         </a>
       ) : verdict === "unreachable" ? (
         <Link
@@ -201,11 +162,11 @@ function Actions({ report }) {
           to="/"
           state={{ url: report.url.replace(/\?\.\.\.$/, "") }}
         >
-          Try again
+          {t.result.tryAgain}
         </Link>
       ) : (
         <Link className="btn btn-brand" to="/">
-          Check another link
+          {t.result.checkAnother}
         </Link>
       )}
       {saved && (
@@ -214,13 +175,16 @@ function Actions({ report }) {
           className="btn btn-plain"
           onClick={() => run(verdict === "phishing" ? copyLink : shareReport)}
         >
-          {copied ? "Link copied" : verdict === "phishing" ? "Copy result link" : "Share result"}
+          {copied
+            ? t.result.copied
+            : verdict === "phishing"
+              ? t.result.copyLink
+              : t.result.share}
         </button>
       )}
       {!saved && (
         <p className="card-text" style={{ margin: 0 }}>
-          This result could not be saved, so it has no link to share and won&apos;t appear in your
-          history.
+          {t.result.notSaved}
         </p>
       )}
     </div>
@@ -232,7 +196,9 @@ function Technical({ report }) {
   const chance = Math.max(0, Math.min(100, report.model?.phishing ?? 0));
   const coverage = report.coverage || { verified: 0, total: 25 };
   const scored = findings(report).filter((f) => f.points > 0);
-  const days = (n) => (n == null ? "Unknown" : age(n));
+  const say = t.technical;
+  const days = (n) => (n == null ? say.unknown : age(n));
+  const unverified = (report.unverified || []).map((name) => say.unverified[name] || name);
 
   function downloadJson() {
     const url = URL.createObjectURL(
@@ -248,23 +214,23 @@ function Technical({ report }) {
   return (
     <details className="card fold">
       <summary>
-        Technical details and scores <Icon name="down" />
+        {say.heading} <Icon name="down" />
       </summary>
       <dl className="kv-grid">
         {[
-          ["Risk score", `${report.risk} of 100`],
-          ["Model's phishing chance", `${chance}%`],
+          [say.score, say.outOf(report.risk, 100)],
+          [say.modelChance, `${chance}%`],
           [
-            "Connection",
+            say.connection,
             tech.https
-              ? `Verified HTTPS${tech.certificate_issuer ? ` (${tech.certificate_issuer})` : ""}`
-              : "Not verified",
+              ? `${say.verified}${tech.certificate_issuer ? ` (${tech.certificate_issuer})` : ""}`
+              : say.notVerified,
           ],
-          ["Certificate age", days(tech.certificate_age_days)],
-          ["Domain age", days(tech.domain_age_days)],
-          ["Redirects", tech.redirects?.length || "None"],
-          ["Final address", tech.final_url || "Not reached"],
-          ["Signals measured", `${coverage.verified} of ${coverage.total}`],
+          [say.certificateAge, days(tech.certificate_age_days)],
+          [say.domainAge, days(tech.domain_age_days)],
+          [say.redirects, tech.redirects?.length || say.none],
+          [say.finalAddress, tech.final_url || say.notReached],
+          [say.measured, say.outOf(coverage.verified, coverage.total)],
         ].map(([name, value]) => (
           <div className="kv-item" key={name}>
             <dt>{name}</dt>
@@ -274,7 +240,7 @@ function Technical({ report }) {
       </dl>
       {scored.length > 0 && (
         <>
-          <h3>Points added by warning signs</h3>
+          <h3>{say.points}</h3>
           <ul className="points">
             {scored.map((f) => (
               <li key={f.title}>
@@ -286,17 +252,16 @@ function Technical({ report }) {
         </>
       )}
       <p className="card-text">
-        Warning signs add at most 60 points to the model&apos;s estimate, and a link on a scam list
-        scores 100. Without a warning sign, the model alone cannot raise the alarm.
-        {report.unverified?.length > 0 && ` Could not check: ${report.unverified.join(", ")}.`}
+        {say.howScored}
+        {unverified.length > 0 && ` ${say.couldNotCheck(unverified.join(", "))}`}
       </p>
       <div className="fold-actions">
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => window.print()}>
-          Print or save as PDF
+          {say.print}
         </button>
         {getProKey() && (
           <button type="button" className="btn btn-ghost btn-sm" onClick={downloadJson}>
-            Download JSON
+            {say.download}
           </button>
         )}
       </div>
@@ -312,17 +277,18 @@ export function ResultBar({ report }) {
       <button
         type="button"
         className="icon-btn"
-        aria-label="Back"
+        aria-label={t.result.back}
         onClick={() => (window.history.state?.idx > 0 ? navigate(-1) : navigate("/"))}
       >
         <Icon name="back" size={24} />
       </button>
-      <span className="result-bar-title">{copied ? "Link copied" : "Result"}</span>
+      <span className="result-bar-title">{copied ? t.result.copied : t.result.title}</span>
+      <LanguageButton />
       {report && report.saved !== false && (
         <button
           type="button"
           className="icon-btn"
-          aria-label="Share result"
+          aria-label={t.result.share}
           onClick={async () => {
             if (await shareReport(report)) {
               setCopied(true);
@@ -353,13 +319,13 @@ export default function ReportView({ report }) {
           <span className="verdict-icon">
             <Icon name={verdict.icon} size={26} />
           </span>
-          <h1>{verdict.headline}</h1>
-          <p className="verdict-status">{verdict.status(report, why)}</p>
+          <h1>{t.verdicts[verdictId].headline}</h1>
+          <p className="verdict-status">{status(report, verdictId, why)}</p>
           <p className="verdict-summary">{summary(report)}</p>
           <p className="verdict-note">
-            {safe && `Still, only sign in if you meant to visit ${judgedSite(report)}. `}
-            {verdictId === "unreachable" && "Not checked does not mean safe. "}
-            Checked {timeAgo(report.created_at)}.
+            {safe && `${t.result.onlyIfMeant(judgedSite(report))} `}
+            {verdictId === "unreachable" && `${t.result.notCheckedNotSafe} `}
+            {t.result.checked(timeAgo(report.created_at))}
           </p>
         </section>
 
@@ -373,28 +339,27 @@ export default function ReportView({ report }) {
           <section className="card">
             {safe && good.length > 0 && (
               <>
-                <h2>Good signs</h2>
+                <h2>{t.result.groups.good}</h2>
                 <Findings items={good} />
               </>
             )}
             {why.length > 0 && (
               <>
-                <h2>{WHY_HEADING[verdictId] || "Why we think so"}</h2>
+                <h2>{whyHeading(verdictId)}</h2>
                 <Findings items={topReasons(report)} />
               </>
             )}
-            {why.length === 0 && !safe && <h2>What we could see</h2>}
+            {why.length === 0 && !safe && <h2>{t.result.whatWeSaw}</h2>}
             <details className="fold inner">
               <summary>
-                {all.length === 1 ? "See the 1 check" : `See all ${all.length} checks`}{" "}
-                <Icon name="down" />
+                {t.result.seeAll(all.length)} <Icon name="down" />
               </summary>
-              {GROUPS.map(([level, heading]) => {
+              {LEVELS.map((level) => {
                 const items = all.filter((f) => f.level === level);
                 return (
                   items.length > 0 && (
                     <div key={level}>
-                      <h3>{heading}</h3>
+                      <h3>{t.result.groups[level]}</h3>
                       <Findings items={items} />
                     </div>
                   )
@@ -407,8 +372,8 @@ export default function ReportView({ report }) {
         {report.saved !== false && <Feedback key={report.id} report={report} />}
         <Technical report={report} />
         <p className="result-note">
-          PhishNet estimates risk and can be wrong. Always confirm requests for OTPs or payments in
-          the official app. {verdictId === "phishing" && <Link to="/">Check another link</Link>}
+          {t.result.note}{" "}
+          {verdictId === "phishing" && <Link to="/">{t.result.checkAnother}</Link>}
         </p>
       </div>
     </div>

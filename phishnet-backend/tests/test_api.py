@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -121,6 +122,7 @@ def test_live_progress_ends_with_the_saved_report(client) -> None:
 def test_live_progress_has_the_same_limits(client) -> None:
     bad = client.post("/api/scan", json={"url": "mailto:a@b.com"}, headers=LIVE)
     assert bad.status_code == 422 and "http" in bad.json()["detail"]
+    assert bad.json()["code"] == "not_web"
     assert scan_codes(client, [LIVE] * 8) == [200] * 7 + [429]
 
 
@@ -162,6 +164,7 @@ def test_sitemap_lists_the_public_pages(client) -> None:
     xml = client.get("/sitemap.xml").text
     assert "<loc>http://testserver/</loc>" in xml
     assert "/privacy</loc>" in xml and "/contact</loc>" in xml
+    assert "/bulk" not in xml
 
 
 def test_feedback(client) -> None:
@@ -192,6 +195,20 @@ def test_shared_report_has_its_own_preview(client) -> None:
     unknown = client.get("/r/unknown1")
     assert unknown.status_code == 200 and "<title>PhishNet" in unknown.text
     assert "X-Robots-Tag" not in client.get("/").headers
+
+
+def test_link_shared_in_hindi_has_a_hindi_preview(client) -> None:
+    scan = client.post("/api/scan", json={"url": "https://example.com"}).json()
+    page = client.get(f"/r/{scan['id']}?lang=hi").text
+    assert '<html lang="hi">' in page and "<title>सुरक्षित लगता है: example.com" in page
+    assert f'content="http://testserver/r/{scan["id"]}?lang=hi"' in page
+    image = re.search(r'content="http://testserver(/og/safe-hi.png)"', page)[1]
+    assert client.get(image).headers["content-type"] == "image/png"
+
+
+def test_every_verdict_has_a_hindi_name() -> None:
+    verdicts = [scanner._verdict(*case) for case in [(0, False), (30, False), (60, False), (0, True)]]
+    assert {v["id"] for v in verdicts} == set(main._HINDI_VERDICTS)
 
 
 def test_preview_text_is_escaped() -> None:

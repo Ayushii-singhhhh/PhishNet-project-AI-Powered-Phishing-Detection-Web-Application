@@ -58,6 +58,12 @@ _CONTENT_SECURITY_POLICY = (
 
 _FEEDBACK_PER_MINUTE = 10
 _SHARE_IMAGES = {"phishing", "suspicious", "safe"}
+_HINDI_VERDICTS = {
+    "phishing": "ठगी का लिंक लगता है",
+    "suspicious": "संदिग्ध",
+    "safe": "सुरक्षित लगता है",
+    "unreachable": "जाँच नहीं हो पाई",
+}
 
 _RATE_WINDOW_SECONDS = 60.0
 _RATE_SWEEP_SIZE = 1000
@@ -223,6 +229,11 @@ def saved_scans_unavailable(_request: Request, _exc: db.Unavailable) -> JSONResp
     )
 
 
+@app.exception_handler(scanner.InvalidUrl)
+def link_refused(_request: Request, exc: scanner.InvalidUrl) -> JSONResponse:
+    return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=422)
+
+
 class ScanRequest(BaseModel):
     url: str
 
@@ -266,18 +277,14 @@ def scan_url(
 ) -> dict[str, Any] | StreamingResponse:
     _check_rate_limit(_client_ip(request), _free_scans_per_minute())
     client_id = _valid_client_id(x_client_id)
-    try:
-        if "text/event-stream" in accept:
-            scanner.normalize(payload.url)  # a bad link is refused before the stream starts
-            return StreamingResponse(
-                _scan_events(payload.url, client_id),
-                media_type="text/event-stream",
-                headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
-            )
-        report = scanner.scan(payload.url)
-    except scanner.InvalidUrl as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
+    if "text/event-stream" in accept:
+        scanner.normalize(payload.url)  # a bad link is refused before the stream starts
+        return StreamingResponse(
+            _scan_events(payload.url, client_id),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
+        )
+    report = scanner.scan(payload.url)
     return {**report, "saved": db.save(report, client_id)}
 
 
@@ -435,7 +442,7 @@ def robots_txt(request: Request) -> str:
 @app.get("/sitemap.xml")
 def sitemap_xml(request: Request) -> Response:
     site = _site_url(request)
-    urls = [f"{site}/{page}" for page in ("", "about", "bulk", "privacy", "contact")]
+    urls = [f"{site}/{page}" for page in ("", "about", "privacy", "contact")]
     entries = "".join(f"<url><loc>{u}</loc></url>" for u in urls)
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
@@ -455,18 +462,26 @@ def _saved_report(scan_id: str) -> dict[str, Any] | None:
         return None
 
 
-def _with_share_preview(html: str, report: dict[str, Any], site: str) -> str:
+def _with_share_preview(html: str, report: dict[str, Any], site: str, hindi: bool = False) -> str:
     """Describe one report in the page's tags: WhatsApp previews are built without JavaScript."""
     verdict = report["verdict"]
-    title = f"{verdict['label']}: {report['domain']}"
-    about = f"Risk {report['risk']} of 100. Checked by PhishNet. Open to see why."
+    link = f"{site}/r/{report['id']}"
     image = verdict["id"] if verdict["id"] in _SHARE_IMAGES else "default"
+    if hindi:
+        html = html.replace('<html lang="en">', '<html lang="hi">', 1)
+        title = f"{_HINDI_VERDICTS[verdict['id']]}: {report['domain']}"
+        about = f"खतरा 100 में से {report['risk']}। PhishNet ने जाँचा है। वजह देखने के लिए खोलें।"
+        link += "?lang=hi"
+        image += "-hi"
+    else:
+        title = f"{verdict['label']}: {report['domain']}"
+        about = f"Risk {report['risk']} of 100. Checked by PhishNet. Open to see why."
     html = re.sub(r"<title>[^<]*", lambda _: f"<title>{escape(title)}", html, count=1)
     for name, value in {
         "description": about,
         "og:title": title,
         "og:description": about,
-        "og:url": f"{site}/r/{report['id']}",
+        "og:url": link,
         "og:image": f"{site}/og/{image}.png",
         "twitter:title": title,
         "twitter:description": about,
@@ -502,6 +517,7 @@ if _static_root.is_dir():
                 headers["X-Robots-Tag"] = "noindex"  # reports are for sharing, not for Google
                 report = _saved_report(full_path[2:].rstrip("/"))
                 if report:
-                    html = _with_share_preview(html, report, site)
+                    hindi = request.query_params.get("lang") == "hi"
+                    html = _with_share_preview(html, report, site, hindi)
             return HTMLResponse(content=html, headers=headers)
         return JSONResponse({"detail": "Not found"}, status_code=404)

@@ -3,6 +3,8 @@ import { Link, useLocation, useParams } from "react-router-dom";
 
 import { getReport } from "../api.js";
 import ReportView, { ResultBar } from "../components/ReportView.jsx";
+import { t } from "../lib/language.js";
+import { errorText } from "../lib/plain.js";
 import useTitle from "../lib/useTitle.js";
 
 export default function Report() {
@@ -15,11 +17,8 @@ export default function Report() {
   const [loading, setLoading] = useState(!hasMatchingState);
   const [error, setError] = useState(null);
 
-  useTitle(
-    report
-      ? `${report.verdict?.label || "Report"} (${report.domain || report.host}) — PhishNet`
-      : "Scan report — PhishNet"
-  );
+  const label = t.verdicts[report?.verdict?.id]?.label || t.report.title;
+  useTitle(report ? `${label} (${report.domain || report.host}) — PhishNet` : `${label} — PhishNet`);
 
   useEffect(() => {
     if (hasMatchingState) {
@@ -57,33 +56,30 @@ export default function Report() {
   if (loading) {
     body = (
       <p className="muted" style={{ margin: 0 }}>
-        Loading scan report...
+        {t.report.loading}
       </p>
     );
-  } else if (error && error.status !== 404) {
+  } else if (error && error.code !== "not_found") {
     body = (
       <>
-        <h1>Could not open this report</h1>
-        <p className="muted">{error.message}</p>
+        <h1>{t.report.failed}</h1>
+        <p className="muted">{errorText(error)}</p>
         <button
           type="button"
           className="btn btn-primary"
           onClick={() => window.location.reload()}
         >
-          Try again
+          {t.result.tryAgain}
         </button>
       </>
     );
   } else if (!report) {
     body = (
       <>
-        <h1>Report not found</h1>
-        <p className="muted">
-          This report does not exist or has been deleted. Reports are kept for
-          90 days, or until the person who made them clears their history.
-        </p>
+        <h1>{t.report.notFound}</h1>
+        <p className="muted">{t.report.notFoundText}</p>
         <Link to="/" className="btn btn-primary">
-          Check a link
+          {t.menu.check}
         </Link>
       </>
     );
