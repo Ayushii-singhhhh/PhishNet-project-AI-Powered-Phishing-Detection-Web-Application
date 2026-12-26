@@ -1,0 +1,40 @@
+# Letters and digits from other alphabets that look like ordinary ones, to recognise fake
+# addresses such as аррӏе.com, which is not apple.com. In each line, everything after the first
+# sign looks like it. The line for 1 has the letters that look like both l and i.
+#
+# From Unicode's confusables.txt 18.0 (© Unicode, Inc., unicode.org/terms_of_use.html) and
+# Chromium's extra_conf.txt. Only letters that a website's name may contain are listed.
+a ɑαаꭤ
+b ßƀƃƅɓвьѣҍᏏᑲᑳᖯ𐌜
+c ȼсҫငၚᴄⲥ𐐽
+d đƌɖɗԁԃძᏧᑯꓒ
+e ɇеєҽҿၔꬲ
+f ƒʄғӻքᵮẝꞙꬵ
+g ƍǥɠɡԍցဌᶃ
+h ħɦнћңҥһӈӊԋԧԩհᏂᏲꚕ
+i ɨιіւᎥᵻᵼⲓꙇ𑣃
+j ȷɉɟϳјյ၂
+k ĸƙκкқҝҟҡӄԟ
+m ɱмӎՠᵯꭑ𑜀𑣣
+n ŋƞɲɳηпԥղոռกᵰ
+o øɵοσϭоѳөօ۵०০੦૦ଠ୦௦ం౦ಂ೦ംഠ൦ං๐໐စဝ၀ჿ០ᩅ᪀᪐ᯪᴏᴑⲑⲟꚢꝋꬽꬾ𐐬𐓪𑄤𑌂𑓐𑣈𑣗
+p þƥƿρϸϼрҏᵽⲣⳏ
+q ʠԛգզ৭੧૧
+r ɍɼɽгґᴦᵲⲅꭇꭈ𖨙
+s ƽʂѕടรຣຮᵴꜱ𐑈𑣁
+t ŧƫƭтҭԏᎿᵵ丁七丅丆
+u ʋυџսบບᴜᵾꞟꭎꭒ𐓶𑣘
+v νѵᴠ𑜆𑣀
+w ɯωшщѡѽԝաพฟພຟᴡⲽꝡꟺ𑓅𑜊𑜎𑜏
+x χхҳӽӿᕁᕽᝣᯬ乂
+y ƴɏɣʏγуүұყᶌỿⲩ丫ꭚ𑣄𑣜
+z ƶȥʐᴢᵶⱬⲍⴭ
+0 θዐፀᎤᎾᏫⴱⵁⵔ〇ꓳ𐊒𐊫𐌏𐔖𐔞𑣠𖦛𖫩𞅀𞋰
+1 ıłƚǀɩɪɫɭӏ۱ᛁᛅᛐⵊⵏꓲꕯꞁꟾ𐊊𐌉𐔎𖫤𖼨𞅁
+2 ƻշ२২੨૨೩೭ᒿᘖ
+3 зҙӡउ३ওਤੜ੩૩౩ဒვკპᜂꣶ𑣊𖼻
+4 ੫Ꮞㄐ丩
+6 бճᏮⳓꕃ𑣕
+7 ᜪ𑣆
+8 ȣ৪੪ଃ୫ꖉ𐌚𑑅𖧾
+9 ૭୨౨൭ⳋꝯ𑣌𑣖𖧁𞋲

@@ -185,12 +185,6 @@ _CLAIM_WORDS = SCAM_CONTEXT | {
 }  # fmt: skip
 _LOGIN_WORDS = frozenset({"login", "log", "sign", "signin", "verify", "verification", "account"})
 
-# Letters from other alphabets that look like Latin ones.
-_CONFUSABLES = str.maketrans(
-    "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u04bb\u0501\u051b\u051d\u0261\u03bf\u03b1\u03bd\u03c1\u0131\u043a\u043c\u0442\u0432\u043d",
-    "aeopcyxijshdqwgoavpikmtbh",
-)
-
 _LEET_BASE = str.maketrans(
     {
         "0": "o",
@@ -203,6 +197,11 @@ _LEET_BASE = str.maketrans(
     }
 )
 
+# The digits that LOOKALIKE_LETTERS may give in place of a letter, as patterns.
+_LOOKS_LIKE = str.maketrans(
+    {"a": "[a4]", "e": "[e3]", "i": "[i1]", "l": "[l1]", "o": "[o0]", "s": "[s5]", "t": "[t7]"}
+)
+
 
 def _load_curated(path: Path) -> set[str]:
     if not path.is_file():
@@ -213,6 +212,13 @@ def _load_curated(path: Path) -> set[str]:
         if line and not line.startswith("#"):
             domains.add(line)
     return domains
+
+
+def _load_lookalike_letters(path: Path) -> dict[int, str]:
+    """Return which plain letter each foreign letter looks like."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    pairs = [line.split() for line in lines if not line.startswith("#")]
+    return {ord(letter): plain for plain, letters in pairs for letter in letters}
 
 
 def _load_blocklist(path: Path) -> set[str]:
@@ -286,6 +292,7 @@ COUNTRY_SITES: set[str] = _load_curated(DATA_DIR / "brand_country_sites.txt")
 BRANDS: dict[str, Brand] = _load_brands(DATA_DIR / "brands.toml", CURATED)
 BRAND_BY_TOKEN: dict[str, Brand] = {t: b for b in BRANDS.values() for t in b.tokens}
 OFFICIAL: set[str] = CURATED | {d for b in BRANDS.values() for d in b.official}
+LOOKALIKE_LETTERS: dict[int, str] = _load_lookalike_letters(DATA_DIR / "lookalike_letters.txt")
 
 
 def popularity(registrable: str) -> dict[str, bool]:
@@ -302,10 +309,11 @@ def is_blocked(host: str, registrable: str) -> bool:
 
 
 def _leetspeak_variants(text: str) -> list[str]:
+    """Return the ways people may read text: paypa1 as paypal, rnicrosoft as microsoft."""
     base = (text or "").lower().translate(_LEET_BASE)
-    if "1" in base:
-        return [base.replace("1", "l"), base.replace("1", "i")]
-    return [base]
+    variants = [base.replace("1", "l"), base.replace("1", "i")]
+    variants += [v.replace("rn", "m").replace("vv", "w") for v in variants]
+    return list(dict.fromkeys(variants))
 
 
 def _edit_distance_one(a: str, b: str) -> bool:
@@ -384,15 +392,31 @@ def _plain(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
 
 
-def readable_label(label: str) -> str:
-    """Decode a punycode label and replace look-alike letters: xn--pypal-4ve -> paypal."""
+def _without_accents(label: str) -> str:
+    """Decode a punycode label and remove its accents: xn--mnchen-3ya -> munchen."""
     if not label.startswith("xn--"):
         return label
     try:
-        decoded = label.encode("ascii").decode("idna")
+        return _plain(label[4:].encode("ascii").decode("punycode"))
     except UnicodeError:
         return label
-    return _plain(decoded.lower().translate(_CONFUSABLES))
+
+
+def has_foreign_letters(label: str) -> bool:
+    """Return True if a label has letters from another alphabet, not just accents (é, ü)."""
+    return not _without_accents(label).isascii()
+
+
+def readable_label(label: str) -> str:
+    """Return a punycode label the way people read it: xn--pypal-4ve -> paypal."""
+    if not label.startswith("xn--"):
+        return label
+    text = _without_accents(label).translate(LOOKALIKE_LETTERS)
+    for name in sorted(BRAND_BY_TOKEN, key=len, reverse=True):
+        text, found = re.subn(name.translate(_LOOKS_LIKE), name, text)  # goog1e -> google
+        if found:
+            break
+    return text
 
 
 def page_brand(

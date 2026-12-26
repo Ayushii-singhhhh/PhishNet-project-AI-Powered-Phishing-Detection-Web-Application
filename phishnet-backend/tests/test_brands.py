@@ -25,6 +25,9 @@ def check(url: str) -> dict | None:
         "start-ups.com", "pop-ups.in", "air-india.com", "visa-consultants.in", "apple-orchard.com",
         "chase-creek-farm.com", "tomato.com", "finance.com", "switch.com", "pcloud.com",
         "revolt.tv", "wikimedia.org", "example.com/pineapple-recipe", "ebay.nl", "google.nl",
+        "modern-learning.com", "savvy.com",
+        # Real sites with a Russian, a Japanese and an accented name
+        "xn--d1acpjx3f.xn--p1ai", "xn--pckua2a7gp15o89zb.com", "xn--mnchen-3ya.de",
     ],
 )
 def test_real_sites_are_not_flagged(url: str) -> None:
@@ -54,13 +57,41 @@ def test_real_sites_are_not_flagged(url: str) -> None:
         ("hdfc-kyc.vercel.app", "HDFC Bank"),
         ("facebooklogin21.blogspot.com", "Facebook"),
         ("facebookloginreview.blogspot.com", "Facebook"),
+        ("rnicrosoft.com", "Microsoft"),
+        ("vvhatsapp-login.com", "WhatsApp"),
         ("xn--pypal-4ve.com", "PayPal"),  # Cyrillic a
+        ("xn--80ak6aa92e.com", "Apple"),  # only Cyrillic letters
+        ("xn--80ak6aa92e.com.id-check.top", "Apple"),
     ],
 )
 def test_lookalikes_are_flagged(url: str, brand: str) -> None:
     hit = check(url)
     assert hit is not None
     assert (hit["kind"], hit["name"]) == ("lookalike", brand)
+
+
+def test_every_lookalike_letter_is_recognised() -> None:
+    digits = {"0": "o", "1": "l", "3": "e", "4": "a", "7": "t"}
+    for code, plain in knowledge.LOOKALIKE_LETTERS.items():
+        letter = digits.get(plain, plain)
+        name = next((n for n in knowledge.BRAND_BY_TOKEN if letter in n), None)
+        if name:
+            fake = name.replace(letter, chr(code)).encode("punycode").decode("ascii")
+            hit = check(f"xn--{fake}.com")
+            assert hit is not None and hit["brand"] == name, f"U+{code:04X} in {name}"
+
+
+@pytest.mark.parametrize(
+    ("label", "foreign"),
+    [("paypal", False), ("xn--mnchen-3ya", False), ("xn--pypal-4ve", True)],
+)
+def test_accents_are_not_foreign_letters(label: str, foreign: bool) -> None:
+    assert knowledge.has_foreign_letters(label) is foreign
+
+
+@pytest.mark.parametrize("label", ["xn--", "xn---", "xn--a", "xn--99999999", "xn--zzzzzzzzzzzz"])
+def test_broken_punycode_is_harmless(label: str) -> None:
+    assert check(f"{label}.com") is None
 
 
 def test_typosquat_is_flagged() -> None:

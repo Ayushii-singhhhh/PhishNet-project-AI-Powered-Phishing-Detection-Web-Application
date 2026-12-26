@@ -156,6 +156,17 @@ def test_fully_non_english_address_is_ordinary(web) -> None:
     assert report["verdict"]["id"] == "safe" and "punycode" not in keys(report)
 
 
+def test_brand_name_in_foreign_letters_is_phishing(web) -> None:
+    # Looks exactly like apple.com, but every letter is Russian.
+    report = scanner.scan("https://www.xn--80ak6aa92e.com/")
+    assert report["verdict"]["id"] == "phishing"
+    assert {"brand_impersonation", "punycode"} <= keys(report)
+
+
+def test_accented_address_is_ordinary(web) -> None:
+    assert scanner.scan("https://xn--mnchen-3ya.de/")["verdict"]["id"] == "safe"
+
+
 def test_non_english_input_is_converted() -> None:
     assert scanner.normalize("https://m\u00fcnchen.de/x") == "https://xn--mnchen-3ya.de/x"
 

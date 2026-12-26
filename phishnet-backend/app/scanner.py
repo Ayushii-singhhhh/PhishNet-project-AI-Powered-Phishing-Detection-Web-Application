@@ -430,12 +430,14 @@ def _assess(
                 official=brand_hit["domain"],
             )
         elif brand_hit["kind"] in ("lookalike", "typosquat"):
+            foreign = knowledge.has_foreign_letters(domain_label)
             _add_signal(
                 signals,
                 level="bad",
                 title=f"Possible impersonation of {brand_hit['name']}",
                 detail=f"The real site is {brand_hit['domain']}",
-                points=40,
+                # Nobody writes a brand's name in another alphabet's letters by accident.
+                points=50 if foreign and brand_hit["where"] == "domain" else 40,
                 key="brand_impersonation",
                 brand=brand_hit["name"],
                 official=brand_hit["domain"],
