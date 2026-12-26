@@ -1013,8 +1013,154 @@ h3 {
 
 /* Checking screen */
 .checking {
-  max-width: 560px;
-  margin-inline: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 48px;
+}
+
+.checking > * {
+  flex: 1;
+  min-width: 0;
+  max-width: 520px;
+}
+
+/* The beam is green while it looks, then takes the colour of what it found. It turns once in
+   3 seconds, the same as in Radar.jsx. */
+.radar {
+  --beam: 46, 232, 122;
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden; /* the corners of the turning beam would make a phone's page scroll sideways */
+}
+
+.radar.bad {
+  --beam: 255, 107, 107;
+}
+
+.radar.warn {
+  --beam: 251, 191, 36;
+}
+
+.radar.none {
+  --beam: 168, 162, 189;
+}
+
+.radar svg {
+  position: absolute;
+  inset: 0;
+  fill: none;
+}
+
+.radar-beam {
+  stroke: rgb(var(--beam));
+  animation: spin 3s linear infinite;
+}
+
+.radar-beam circle {
+  stroke-width: 100;
+  stroke-opacity: 0.013;
+}
+
+.radar-beam .glow {
+  stroke-width: 3;
+  stroke-opacity: 0.5;
+}
+
+.radar-beam .line {
+  stroke: rgba(255, 255, 255, 0.75);
+}
+
+.radar-dial {
+  stroke: rgba(255, 255, 255, 0.2);
+}
+
+.radar-dial * {
+  vector-effect: non-scaling-stroke;
+}
+
+.radar-dial .faint {
+  stroke: rgba(255, 255, 255, 0.1);
+}
+
+.radar-dial .rim {
+  stroke: rgba(255, 255, 255, 0.45);
+}
+
+.radar-dial .marks,
+.radar-dial .ticks {
+  vector-effect: none;
+  stroke: rgba(255, 255, 255, 0.3);
+}
+
+.radar-dial .marks {
+  stroke-width: 3;
+  stroke-dasharray: 0.5 2.833;
+}
+
+.radar-dial .ticks {
+  stroke-width: 2;
+  stroke-dasharray: 0.12 0.88;
+  stroke-dashoffset: 0.06;
+}
+
+.radar-dial .long.ticks {
+  stroke-width: 4.5;
+  stroke-dasharray: 0.03 0.97;
+  stroke-dashoffset: 0.015;
+}
+
+.radar i {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px;
+  border-radius: 50%;
+  background: rgb(var(--beam));
+  outline: 3px solid rgba(var(--beam), 0.2);
+  animation: blip 3s linear infinite;
+}
+
+.radar i::after {
+  content: "";
+  position: absolute;
+  inset: -14px;
+  border: 1px solid rgb(var(--beam));
+  border-radius: 50%;
+  animation: ping 3s ease-out infinite;
+  animation-delay: inherit;
+}
+
+.radar .speck {
+  width: 3px;
+  height: 3px;
+  margin: -1.5px;
+  outline: none;
+}
+
+.radar .speck::after {
+  content: none;
+}
+
+@keyframes blip {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.08;
+  }
+}
+
+@keyframes ping {
+  from {
+    opacity: 0.9;
+    transform: scale(0.3);
+  }
+  30%,
+  to {
+    opacity: 0;
+    transform: scale(1);
+  }
 }
 
 .checked-link,
@@ -1058,39 +1204,10 @@ h3 {
   font-size: 1.05rem;
 }
 
-.checking h1,
-.checking-note,
 .history h1,
 .history h2,
 .history > label {
   text-shadow: 0 0 6px #000000, 0 0 12px #000000;
-}
-
-.checking progress {
-  -webkit-appearance: none;
-  appearance: none;
-  display: block;
-  width: 100%;
-  height: 8px;
-  border: 0;
-  border-radius: 999px;
-  overflow: hidden;
-  background: #221f30;
-}
-
-.checking progress::-webkit-progress-bar {
-  background: #221f30;
-}
-
-.checking progress::-webkit-progress-value {
-  border-radius: 999px;
-  background: #8b5cf6;
-  transition: inline-size 0.3s ease;
-}
-
-.checking progress::-moz-progress-bar {
-  border-radius: 999px;
-  background: #8b5cf6;
 }
 
 .check-steps {
@@ -1148,13 +1265,18 @@ h3 {
   width: 24px;
   height: 24px;
   margin: 3px;
-  border: 2.5px solid #4c4666;
-  border-radius: 50%;
+  fill: none;
+  stroke: #4c4666;
+  stroke-width: 2.5;
 }
 
 .step-ring.spinning {
-  border-top-color: var(--cobalt);
   animation: spin 0.9s linear infinite;
+}
+
+.step-ring .arc {
+  stroke: var(--cobalt);
+  stroke-dasharray: 1 3;
 }
 
 @keyframes spin {
@@ -1600,9 +1722,7 @@ h3 {
     min-height: 60px;
     margin: -36px -16px 16px;
     padding-inline: 8px;
-    background: rgba(0, 0, 0, 0.82);
-    -webkit-backdrop-filter: blur(14px);
-    backdrop-filter: blur(14px);
+    background: rgba(0, 0, 0, 0.94);
     border-bottom: 1px solid var(--line);
   }
 
@@ -1626,11 +1746,44 @@ h3 {
   }
 
   .checking {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
     padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .checking > * {
+    flex: none;
+    max-width: none;
+  }
+
+  .radar {
+    width: min(34vh, 290px);
+    margin-inline: auto;
   }
 
   .checking h1 {
     font-size: 1.7rem;
+  }
+
+  .checked-link {
+    margin-bottom: 16px;
+    padding-block: 10px;
+  }
+
+  .checking-note {
+    margin-bottom: 0;
+    font-size: 1rem;
+  }
+
+  .check-steps {
+    gap: 6px;
+    margin: 14px 0;
+  }
+
+  .check-step {
+    min-height: 44px;
+    padding-block: 6px;
   }
 }
 
@@ -1639,13 +1792,18 @@ h3 {
   .nav-link,
   .url-input,
   .btn,
-  .info-card,
-  .checking progress::-webkit-progress-value {
+  .info-card {
     transition: none;
   }
 
-  .step-ring.spinning {
+  .step-ring.spinning,
+  .radar-beam,
+  .radar i {
     animation: none;
+  }
+
+  .radar i::after {
+    content: none;
   }
 
   .hero h1,

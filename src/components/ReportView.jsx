@@ -19,7 +19,7 @@ import Feedback from "./Feedback.jsx";
 import Icon from "./Icon.jsx";
 import StatusIcon from "./StatusIcon.jsx";
 
-const VERDICTS = {
+export const VERDICTS = {
   phishing: {
     tone: "bad",
     icon: "bad",
