@@ -85,7 +85,7 @@ export default function App() {
   const ownBar = isResult || isChecking || pathname === "/history";
   return (
     <>
-      <AetherBackground />
+      {!isChecking && <AetherBackground />}
       <a className="skip" href="#main">
         Skip to content
       </a>
