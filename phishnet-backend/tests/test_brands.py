@@ -72,6 +72,7 @@ def test_real_sites_are_not_flagged(url: str) -> None:
         ("vvhatsapp-login.com", "WhatsApp"),
         ("xn--pypal-4ve.com", "PayPal"),  # Cyrillic a
         ("xn--80ak6aa92e.com", "Apple"),  # only Cyrillic letters
+        ("xn--americanexpre-ndb.com", "American Express"),  # the German letter for ss
         ("xn--80ak6aa92e.com.id-check.top", "Apple"),
         ("sbi-kyc.in.net", "State Bank of India"),  # in.net sells names like a platform
         ("statebankofindia-kyc.com", "State Bank of India"),
@@ -175,6 +176,16 @@ def test_shared_hosts(host: str, shared: bool) -> None:
         ("https://www.google.com/url?sa=t&q=https://evil.top/x", "https://evil.top/x"),
         ("https://l.facebook.com/l.php?u=https%3A%2F%2Fevil.top%2F&h=1", "https://evil.top/"),
         ("https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fevil.top", "https://evil.top"),
+        ("https://www.google.co.in/url?q=https://evil.top/x", "https://evil.top/x"),
+        ("https://m.facebook.com/l.php?u=https%3A%2F%2Fevil.top%2F", "https://evil.top/"),
+        ("https://www.facebook.com/flx/warn/?u=https%3A%2F%2Fevil.top%2F", "https://evil.top/"),
+        ("https://steamcommunity.com/linkfilter/?u=https://evil.top/x", "https://evil.top/x"),
+        ("https://www.google.com/url?q=//evil.top/x", "https://evil.top/x"),
+        ("https://m.youtube.com/redirect?q=evil.top/x", "http://evil.top/x"),
+        # Given two addresses, Google opens the last and YouTube the first.
+        ("https://www.google.com/url?q=https://a.com&q=https://evil.top", "https://evil.top"),
+        ("https://www.youtube.com/redirect?q=https://evil.top&q=https://a.com", "https://evil.top"),
+        ("https://www.google.top/url?q=https://evil.top", None),
         ("https://www.google.com/search?q=https://evil.top", None),
         ("https://evilgoogle.com/url?q=https://a.top", None),
         ("https://www.google.com/url?q=javascript:alert(1)", None),

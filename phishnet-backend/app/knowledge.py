@@ -92,16 +92,22 @@ CHAT_LINKS = {
 }
 
 # Trusted hosts with a page that forwards to any address given in the query string:
-# (host, path, parameter names). The destination is what needs checking.
+# (host, path, parameter names, which one counts if it is there twice: the first or the last).
+# The destination is what needs checking.
 REDIRECTORS = (
-    ("google.com", "/url", ("q", "url")),
-    ("youtube.com", "/redirect", ("q",)),
-    ("l.facebook.com", "/l.php", ("u",)),
-    ("lm.facebook.com", "/l.php", ("u",)),
-    ("l.instagram.com", "/", ("u",)),
-    ("linkedin.com", "/redir/redirect", ("url",)),
-    ("linkedin.com", "/safety/go", ("url",)),
-    ("safelinks.protection.outlook.com", "/", ("url",)),
+    ("google.com", "/url", ("q", "url"), -1),
+    ("youtube.com", "/redirect", ("q",), 0),
+    ("facebook.com", "/l.php", ("u",), -1),
+    ("facebook.com", "/flx/warn", ("u",), -1),
+    ("l.instagram.com", "", ("u",), -1),
+    ("linkedin.com", "/redir/redirect", ("url",), 0),
+    ("linkedin.com", "/safety/go", ("url",), 0),
+    ("safelinks.protection.outlook.com", "", ("url",), 0),
+    ("steamcommunity.com", "/linkfilter", ("u", "url"), -1),
+)
+# What they accept: https://evil.top, //evil.top and evil.top/login
+_FORWARDED_TO_RE = re.compile(
+    r"(https?:)[\\/]|([\\/]{2})|[\w-]+(\.[\w-]+)+([:\\/?#]|$)", re.IGNORECASE
 )
 
 _SEARCH_ENGINES = frozenset({"baidu", "bing", "duckduckgo", "google", "yahoo", "yandex"})
@@ -447,15 +453,19 @@ def redirector_target(url: str) -> str | None:
     """Return the address a known link-forwarding page (google.com/url?q=...) points to."""
     parsed = urlsplit(url)
     host = (parsed.hostname or "").lower()
-    path = parsed.path or "/"
-    for r_host, r_path, params in REDIRECTORS:
-        if path != r_path or not (host == r_host or host.endswith(f".{r_host}")):
+    ext, registrable, _ = features.split_domain(host)
+    if ext.domain == "google" and _is_genuine(registrable):
+        host = "google.com"  # google.co.in has the same pages
+    query = parse_qs(parsed.query)
+    for r_host, r_path, params, which in REDIRECTORS:
+        if parsed.path.rstrip("/") != r_path or not f".{host}".endswith(f".{r_host}"):
             continue
-        query = parse_qs(parsed.query)
         for param in params:
-            target = query.get(param, [""])[0].strip()
-            if target.lower().startswith(("http://", "https://")):
-                return target
+            target = query.get(param, [""])[which].strip()
+            found = _FORWARDED_TO_RE.match(target)
+            if found:
+                start = "" if found[1] else "https:" if found[2] else "http://"
+                return start + target
     return None
 
 
@@ -485,7 +495,8 @@ def readable_label(label: str) -> str:
         return label
     text = _without_accents(label).translate(LOOKALIKE_LETTERS)
     for name in sorted(BRAND_BY_TOKEN, key=len, reverse=True):
-        text, found = re.subn(name.translate(_LOOKS_LIKE), name, text)  # goog1e -> google
+        spellings = name.translate(_LOOKS_LIKE).replace("[s5][s5]", "([s5][s5]|b)")  # ß is b or ss
+        text, found = re.subn(spellings, name, text)  # goog1e -> google
         if found:
             break
     return text

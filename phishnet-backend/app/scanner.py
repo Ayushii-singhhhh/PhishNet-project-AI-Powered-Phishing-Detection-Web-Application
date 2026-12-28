@@ -62,6 +62,8 @@ _NON_WEB_SCHEME_RE = re.compile(
     r"(javascript|vbscript|data|blob|file|about|mailto|tel|sms|intent):", re.IGNORECASE
 )
 
+_WEB_SCHEME_RE = re.compile(r"https?:", re.IGNORECASE)
+
 _ANDROID_APP = "application/vnd.android.package-archive"
 
 _UNKNOWN_TLS: dict[str, Any] = {
@@ -136,34 +138,26 @@ def normalize(raw: str) -> str:
 
     if _NON_WEB_SCHEME_RE.match(text):
         raise InvalidUrl("not_web", "Only http:// and https:// URLs are supported.")
-    if "://" not in text:
-        if text.startswith("//"):
-            raise InvalidUrl("not_an_address", "Please enter a valid http:// or https:// URL.")
+    if text.startswith(("/", "\\")):
+        raise InvalidUrl("not_an_address", "Please enter a valid http:// or https:// URL.")
+    if not re.match(r"https?:|[a-z][a-z0-9+.-]*:[\\/]{2}", text, re.IGNORECASE):
         text = f"https://{text}"
+    return _web_address(text)
 
+
+def _web_address(link: str) -> str:
+    """Return the address browsers open for a link, raising InvalidUrl if it is not a website."""
+    no_website = InvalidUrl("not_an_address", "Please enter a valid domain name or IP address.")
     try:
-        parsed = urlsplit(text)
-        _ = parsed.port
+        parsed = urlsplit(netsafe.as_browsers_read(link))
     except ValueError as exc:
-        raise InvalidUrl("not_an_address", "URL contains an invalid port.") from exc
-
-    scheme = parsed.scheme.lower()
-    if scheme not in ("http", "https"):
+        raise no_website from exc
+    if parsed.scheme not in ("http", "https"):
         raise InvalidUrl("not_web", "Only http:// and https:// URLs are supported.")
-
-    host = (parsed.hostname or "").strip().lower()
-    netloc = parsed.netloc
-    if not host.isascii():
-        try:
-            ascii_host = host.encode("idna").decode("ascii")
-        except UnicodeError as exc:
-            raise InvalidUrl("not_an_address", "Please enter a valid domain name or IP address.") from exc
-        netloc = f"{ascii_host}:{parsed.port}" if parsed.port else ascii_host
-        host = ascii_host
-    if not host or ("." not in host and not features.is_ip(host)):
-        raise InvalidUrl("not_an_address", "Please enter a valid domain name or IP address.")
-
-    return urlunsplit((scheme, netloc, parsed.path, parsed.query, ""))
+    host = parsed.hostname or ""
+    if "." not in host and not features.is_ip(host):
+        raise no_website
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, parsed.query, ""))
 
 
 def display_url(url: str) -> str:
@@ -238,7 +232,7 @@ def _follow_redirector(url: str) -> list[str]:
         if target is None:
             break
         try:
-            hops.append(normalize(target))
+            hops.append(_web_address(target))
         except InvalidUrl:
             break
     return hops
@@ -258,7 +252,7 @@ def _destination_of(url: str, fetch: netsafe.FetchResult) -> str | None:
     if not final:
         return None
     try:
-        final = normalize(final)
+        final = _web_address(final)
     except InvalidUrl:
         return None  # app links such as intent:// or market://
     return final if _site_of(_host_of(final)) != _site_of(_host_of(url)) else None
@@ -762,8 +756,20 @@ def _result(future: Future, until: float, default: Any) -> Any:
         return default
 
 
-def _page_result(future: Future, until: float) -> netsafe.FetchResult:
-    return _result(future, until, netsafe.FetchResult(False, "timeout", None, None, "", []))
+def _start_fetch(url: str, forwarded: list[str], until: float) -> tuple[Future, list[str]]:
+    """Start opening a link, and return where it has led so far as well."""
+    hops = list(forwarded)
+    page_url = hops[-1] if hops else url
+    future = _POOL.submit(
+        netsafe.safe_fetch, page_url, deadline=until, redirects=hops, forwards_to=_follow_redirector
+    )
+    return future, hops
+
+
+def _page_result(future: Future, hops: list[str], until: float) -> netsafe.FetchResult:
+    """Return the page, or at least where the link leads if that site is too slow."""
+    page = _result(future, until, None)
+    return page or netsafe.FetchResult(False, "timeout", None, None, "", list(hops))
 
 
 def _as_finished(futures: Iterable[Future], until: float) -> Iterator[Future]:
@@ -845,7 +851,7 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
     started = time.monotonic()
     first_until = started + _SCAN_BUDGET_SECONDS * _FIRST_SITE_SHARE
     until = started + _SCAN_BUDGET_SECONDS
-    had_scheme = "://" in (raw_url or "").strip()
+    had_scheme = bool(_WEB_SCHEME_RE.match((raw_url or "").strip()))
     url = normalize(raw_url)
     host = _host_of(url)
     registrable = features.split_domain(host)[1]
@@ -853,8 +859,7 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
     yield _step("address", "done")
     yield _lists_step([url, *forwarded])
 
-    page_url = forwarded[-1] if forwarded else url
-    page_fut = _POOL.submit(netsafe.safe_fetch, page_url, deadline=first_until)
+    page_fut, hops = _start_fetch(url, forwarded, first_until)
     dns_fut = _POOL.submit(netsafe.dns_resolves, host)
     tls_fut = _POOL.submit(netsafe.tls_info, host, _tls_port(url))
     rdap_fut = _POOL.submit(_lookup_age, host)
@@ -866,7 +871,7 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
             rdap_data = _result(rdap_fut, first_until, _UNKNOWN_RDAP)
             yield _age_step(rdap_data)
         else:
-            fetch = _page_result(page_fut, first_until)
+            fetch = _page_result(page_fut, hops, first_until)
             page_done = fetch.ok and not _destination_of(url, fetch)
             if page_done:
                 yield _page_step(fetch)
@@ -875,12 +880,9 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
     if not had_scheme and dns_ok and (tls.get("invalid") or not tls.get("reachable")):
         # Browsers do the same when someone types an address without http or https.
         plain_url = f"http://{url[len('https://'):]}"
-        page_url = forwarded[-1] if forwarded else plain_url
-        page_fut = _POOL.submit(netsafe.safe_fetch, page_url, deadline=first_until + 2)
-        plain = _page_result(page_fut, first_until + 2)
+        plain = _page_result(*_start_fetch(plain_url, forwarded, first_until + 2), first_until + 2)
         if plain.ok or not fetch.ok:
             url, fetch = plain_url, plain
-    fetch.redirects = forwarded + fetch.redirects
 
     info = page.inspect(fetch)
     final_url = _destination_of(url, fetch)

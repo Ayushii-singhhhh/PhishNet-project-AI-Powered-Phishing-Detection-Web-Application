@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from app import features, netsafe, rdap
@@ -26,6 +28,20 @@ def test_ordinary_javascript_is_not_an_email_form() -> None:
 
 def test_form_that_sends_to_an_email_address_is_flagged() -> None:
     assert extract("<form action='mailto:a@evil.top'></form>")["InfoEmail"]["value"] == -1
+
+
+@pytest.mark.parametrize("link", ["https://[broken/", "https://a\u2100.top/", "https://a..b.top/"])
+def test_a_broken_link_in_a_page_does_not_stop_the_check(link: str) -> None:
+    page = f"<a href='{link}'>x</a><a href='https://evil.top'>y</a><img src='{link}'>"
+    assert extract(page)["AnchorURL"]["value"] == 0  # one of the two leads elsewhere
+
+
+def test_a_page_cannot_keep_us_busy() -> None:
+    """Python needs many minutes to read a link with this many accents in its name."""
+    accents = "\u0301\u0316" * 300_000
+    started = time.monotonic()
+    extract(f"<a href='https://a{accents}.top/'>x</a>")
+    assert time.monotonic() - started < 10
 
 
 class _NotFound:

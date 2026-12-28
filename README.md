@@ -2,7 +2,7 @@
 
 **Live demo:** https://phishnet-jbfz.onrender.com
 
-Paste any URL to see its risk score, where it really goes, and which warning signs it has.
+Paste a link, or the whole message it came in, to see its risk score, where it really goes, and which warning signs it has.
 
 PhishNet is a public phishing-link inspection web app. Paste any URL to inspect its domain anatomy, DNS/RDAP registration age, TLS certificate, and HTML structure without executing untrusted JavaScript, then combine those signals with public scam lists and a machine-learning model to produce a probabilistic risk score (0–100) and findings in plain words. The website is in English and Hindi.
 
@@ -45,7 +45,7 @@ Vite proxies `/api/*` requests to `http://127.0.0.1:8000`. To build the static b
 ### 3. Tests
 
 ```bash
-npm test          # both languages have the same texts
+npm test          # finding links in messages, and the same texts in both languages
 
 cd phishnet-backend
 pip install -r requirements-dev.txt
@@ -99,6 +99,16 @@ uvicorn app.main:app --port 8000 --env-file .env
 All texts are in `src/text/en.js` and `src/text/hi.js`. Change both together: `npm test`, which also runs on GitHub, fails when one of them misses an entry.
 
 The website opens in the language the visitor chose before, or else the one in a shared link (`?lang=hi`), or else the browser's. If the API refuses a link, its answer has a `code`, and the website shows its own text for it.
+
+---
+
+## Which Website Is Checked
+
+- **Links in messages**: `src/lib/links.js` finds them in the visitor's browser, so only the link reaches the server, never the message. If there are several, or only a name that the message may just mention, the visitor chooses. `src/lib/tlds.js` is the official list of website endings.
+- **Tricky links**: Links are read the way browsers read them. `https://evil.top\@google.com` opens `evil.top`, so that is the site that gets checked. `as_browsers_read` in `phishnet-backend/app/netsafe.py` does this for typed links, redirects and links inside pages.
+- **Forwarding pages**: Google, YouTube, Facebook and others have pages that send visitors on to any address. Such a link is judged by where it leads. The list is `REDIRECTORS` in `phishnet-backend/app/knowledge.py`.
+
+The API refuses requests larger than 1 MB with status `413`.
 
 ---
 

@@ -31,6 +31,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import db, feeds, scanner
 
@@ -64,6 +65,8 @@ _HINDI_VERDICTS = {
     "safe": "खतरे का कोई बड़ा संकेत नहीं",
     "unreachable": "जाँच नहीं हो पाई",
 }
+
+_MAX_REQUEST_BYTES = 1_000_000  # 50 links of the longest kind need about a tenth of this
 
 _RATE_WINDOW_SECONDS = 60.0
 _RATE_SWEEP_SIZE = 1000
@@ -203,6 +206,28 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
+class LimitRequestSize:
+    """Stop reading a request that is too large, before it fills the server's memory."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        size = 0
+
+        async def limited() -> Message:
+            nonlocal size
+            message = await receive()
+            size += len(message.get("body", b""))
+            if size > _MAX_REQUEST_BYTES:
+                raise HTTPException(status_code=413, detail="This request is too large.")
+            return message
+
+        await self.app(scope, limited, send)
+
+
+app.add_middleware(LimitRequestSize)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),

@@ -5,9 +5,11 @@ from __future__ import annotations
 import ipaddress
 import re
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 import tldextract
+
+from app.netsafe import as_browsers_read
 
 FEATURES: list[str] = [
     "UsingIP",
@@ -261,14 +263,16 @@ def extract(
         soup = fetch.soup
 
         def is_external(link: str | None) -> bool | None:
-            raw = (link or "").strip()
+            raw = (link or "").strip()[:2048]  # Python needs minutes to read a very long name
             if not raw or raw.startswith("#"):
                 return None
             low = raw.lower()
             if low.startswith(("javascript:", "mailto:", "tel:", "data:")):
                 return None
-            resolved = urljoin(final_url, raw)
-            target_host = (urlsplit(resolved).hostname or "").lower()
+            try:
+                target_host = urlsplit(as_browsers_read(raw, final_url)).hostname
+            except ValueError:
+                return None
             if not target_host:
                 return None
             _, target_reg, _ = split_domain(target_host)

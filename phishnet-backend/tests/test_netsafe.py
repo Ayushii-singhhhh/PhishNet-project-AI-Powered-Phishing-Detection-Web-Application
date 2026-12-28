@@ -81,6 +81,12 @@ BASE = "https://a.com/start"
         ("<META content='3;URL=/next?a=1&amp;b=2' http-equiv=refresh>", "https://a.com/next?a=1&b=2"),
         ('<script>window.location.href = "https://evil.top/"</script>', "https://evil.top/"),
         ("<script>location.replace('https://evil.top/')</script>", "https://evil.top/"),
+        (r'<script>location.href="https:\/\/evil.top\/x"</script>', "https://evil.top/x"),
+        # Bing's result links
+        ('<script>var u = "https://evil.top/"; window.location.replace(u);</script>', "https://evil.top/"),
+        ('<script>var site = "https://b.com/"; location.href = next; var allocation = site;</script>', None),
+        (r'<meta http-equiv="refresh" content="0; url=https://evil.top\@a.com/">', "https://evil.top/@a.com/"),
+        ('<meta http-equiv="refresh" content="0; url=https://[broken/">', None),
         ('<meta http-equiv="refresh" content="300; url=https://a.com/">', None),
         ('<noscript><meta http-equiv="refresh" content="0; url=/nojs"></noscript>', None),
         (f'<p>{"Real article text. " * 30}</p><script>location.href="https://b.com/"</script>', None),
@@ -88,6 +94,110 @@ BASE = "https://a.com/start"
 )
 def test_page_redirect(html: str, target: str | None) -> None:
     assert netsafe.page_redirect(html, BASE) == target
+
+
+@pytest.mark.parametrize(
+    ("link", "opens"),
+    [
+        (r"https://evil.top\@a.com/", "https://evil.top/@a.com/"),
+        ("https:evil.top", "https://a.com/evil.top"),  # on an https page, a file on the same site
+        ("http:evil.top", "http://evil.top"),
+        ("https:////evil.top/x", "https://evil.top/x"),
+        (r"\\evil.top", "https://evil.top"),
+        ("/\t/evil.top", "https://evil.top"),
+        ("https://a.com%2eevil.top/", "https://a.com.evil.top/"),
+        ("https://a.com./x", "https://a.com/x"),
+        ("https://me@m\u00fcnchen.de:8443/", "https://me@xn--mnchen-3ya.de:8443/"),
+        # Python's own rules would turn this into americanexpress.com
+        ("https://americanexpre\u00df.com/", "https://xn--americanexpre-ndb.com/"),
+        (r"/next?to=\\b.com%2e#\x", r"https://a.com/next?to=\\b.com%2e#\x"),
+        ("mailto:me@b.com", "mailto:me@b.com"),
+    ],
+)
+def test_links_are_read_like_in_a_browser(link: str, opens: str) -> None:
+    assert netsafe.as_browsers_read(link, BASE) == opens
+
+
+def test_link_without_a_page_around_it() -> None:
+    assert netsafe.as_browsers_read("https:evil.top") == "https://evil.top"
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://[broken/", "https://a.com:99999/", "https://a.com%40evil.top/", "https://a\u2100.top/",
+        "https://a..b.top/", "https://.a.top/", f"https://{'a' * 64}.top/", f"https://{'a.' * 130}top/",
+        f"https://{chr(0xE9) * 60}.top/",
+    ],
+)
+def test_links_that_no_browser_opens_are_refused(link: str) -> None:
+    with pytest.raises(ValueError):
+        netsafe.as_browsers_read(link, BASE)
+
+
+class Answer:
+    """What a website sends back, for tests without one."""
+
+    def __init__(self, status_code: int, headers: dict[str, str], html: str = HELLO) -> None:
+        self.status_code, self.headers, self.html = status_code, headers, html
+
+    def iter_content(self, chunk_size):
+        yield self.html.encode()
+
+    def close(self) -> None: ...
+
+
+@pytest.fixture
+def answers(monkeypatch: pytest.MonkeyPatch):
+    """Set what the next requests get, and return the addresses that were asked for."""
+    asked: list[str] = []
+
+    def prepare(*queue: Answer) -> list[str]:
+        waiting = iter(queue)
+
+        def get(_session, url, **_kwargs) -> Answer:
+            asked.append(url)
+            return next(waiting)
+
+        monkeypatch.setattr(netsafe.requests.Session, "get", get)
+        monkeypatch.setattr(netsafe, "resolve_public", lambda host, port: "93.184.216.34")
+        return asked
+
+    return prepare
+
+
+@pytest.mark.parametrize(
+    ("location", "opened"),
+    [
+        (r"https://evil.top\@a.com/", "https://evil.top/@a.com/"),
+        ("/समाचार".encode().decode("latin-1"), "https://a.com/%E0%A4%B8%E0%A4%AE%E0%A4%BE%E0%A4%9A%E0%A4%BE%E0%A4%B0"),
+        ("https://[broken/", None),
+        ("https://a.com:99999/", None),
+    ],
+)
+def test_forwarding_is_followed_like_in_a_browser(answers, location: str, opened: str | None) -> None:
+    answers(Answer(302, {"location": location}), Answer(200, {}))
+    result = netsafe.safe_fetch("https://a.com/")
+    assert (result.final_url, result.error) == (opened, None if opened else "invalid-address")
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        Answer(302, {"location": "https://notice.com/?to=evil.top"}),
+        Answer(200, {}, "<script>location.href='https://notice.com/?to=evil.top'</script>"),
+    ],
+)
+def test_page_that_only_forwards_is_not_opened(answers, first: Answer) -> None:
+    asked = answers(first, Answer(200, {}))
+    hops: list[str] = []
+    result = netsafe.safe_fetch(
+        "https://a.com/",
+        redirects=hops,
+        forwards_to=lambda url: ["https://evil.top/"] if "notice.com" in url else [],
+    )
+    assert asked == ["https://a.com/", "https://evil.top/"]
+    assert hops == result.redirects == ["https://notice.com/?to=evil.top", "https://evil.top/"]
 
 
 def test_page_redirect_to_a_private_address_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

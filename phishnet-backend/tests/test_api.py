@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
 import re
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app import db, main, scanner
@@ -63,6 +65,29 @@ def test_security_headers(client, path: str) -> None:
     headers = client.get(path).headers
     assert headers["X-Frame-Options"] == "DENY"
     assert "script-src 'self'" in headers["Content-Security-Policy"]
+
+
+def test_huge_requests_are_refused(client) -> None:
+    response = client.post("/api/scan", json={"url": "a" * main._MAX_REQUEST_BYTES})
+    assert response.status_code == 413
+    assert response.headers["X-Frame-Options"] == "DENY"
+
+
+def test_huge_requests_are_not_read_to_the_end() -> None:
+    parts_read = 0
+
+    async def receive() -> dict:
+        nonlocal parts_read
+        parts_read += 1
+        return {"type": "http.request", "body": b" " * 100_000, "more_body": True}
+
+    async def read_everything(_scope, receive, _send) -> None:
+        while True:
+            await receive()
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(main.LimitRequestSize(read_everything)({"type": "http"}, receive, None))
+    assert (refused.value.status_code, parts_read) == (413, 11)
 
 
 def test_other_sites_cannot_send_credentials(client) -> None:

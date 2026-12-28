@@ -55,7 +55,7 @@ export function setProKey(key) {
   }
 }
 
-const STATUS_CODES = { 404: "not_found", 429: "too_many", 503: "storage" };
+const STATUS_CODES = { 404: "not_found", 413: "too_long", 429: "too_many", 503: "storage" };
 
 // The code picks the text people read, see errorText in plain.js. Bulk check is only in
 // English and shows the message.

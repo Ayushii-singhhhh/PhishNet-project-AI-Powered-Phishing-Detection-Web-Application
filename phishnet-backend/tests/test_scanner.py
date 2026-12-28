@@ -41,6 +41,44 @@ def test_google_forwarding_link_is_scored_on_its_destination(scam) -> None:
     assert scam.fetched == [SCAM]
 
 
+def test_forwarding_link_to_a_page_with_a_space_is_scored_on_its_destination(scam) -> None:
+    report = scanner.scan("https://www.google.com/url?q=https://paypal-login.top/sign%20in")
+    assert report["destination"]["domain"] == "paypal-login.top"
+    assert scam.fetched == ["https://paypal-login.top/sign in"]
+
+
+def test_trusted_site_that_only_forwards_is_not_the_destination(scam) -> None:
+    amp, notice = "https://www.google.com/amp/s/paypal-login.top", f"https://www.google.com/url?q={SCAM}"
+    scam.redirects[amp] = [notice]
+    report = scanner.scan(amp)
+    assert report["verdict"]["id"] == "phishing"
+    assert report["destination"]["domain"] == "paypal-login.top"
+    assert len(report["technical"]["redirects"]) == 2
+
+
+@pytest.mark.parametrize("page", ["sign in", "'", "?id=" + "a" * 3000])
+def test_destination_with_an_odd_address_is_still_scored(scam, page: str) -> None:
+    scam.redirects["https://google.com/x"] = [f"https://paypal-login.top/{page}"]
+    report = scanner.scan("https://google.com/x")
+    assert report["destination"]["domain"] == "paypal-login.top"
+    assert report["verdict"]["id"] == "phishing"
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        r"https://paypal-login.top\@www.google.com/",
+        r"paypal-login.top\.google.com",
+        "https:paypal-login.top/?https://www.google.com/",
+        "https://www.google.com@paypal-login.top/",
+        "https://www.google.com%2epaypal-login.top/",
+    ],
+)
+def test_link_that_pretends_to_open_google(scam, link: str) -> None:
+    report = scanner.scan(link)
+    assert (report["domain"], report["verdict"]["id"]) == ("paypal-login.top", "phishing")
+
+
 def test_destination_that_blocks_us_is_still_scored(scam) -> None:
     scam.redirects["https://google.com/x"] = [SCAM]
     scam.down.add(SCAM)
@@ -271,8 +309,26 @@ def test_non_web_links_get_a_clear_message(url: str) -> None:
         scanner.normalize(url)
 
 
-def test_address_with_port_and_no_scheme_is_accepted() -> None:
-    assert scanner.normalize("example.com:8080/a") == "https://example.com:8080/a"
+@pytest.mark.parametrize(
+    "url",
+    ["//a.com", r"\\a.com", "https://", "localhost", "https://a..com", "https://a.com:99999", "https://[a.com"],
+)
+def test_links_without_a_website_are_refused(url: str) -> None:
+    with pytest.raises(scanner.InvalidUrl) as refused:
+        scanner.normalize(url)
+    assert refused.value.code == "not_an_address"
+
+
+@pytest.mark.parametrize(
+    ("typed", "url"),
+    [
+        ("example.com:8080/a", "https://example.com:8080/a"),
+        ("example.com/?next=https://b.com", "https://example.com/?next=https://b.com"),
+        ("HTTP:example.com#top", "http://example.com"),
+    ],
+)
+def test_links_are_completed(typed: str, url: str) -> None:
+    assert scanner.normalize(typed) == url
 
 
 def test_reported_link_is_phishing_whatever_it_looks_like(web, monkeypatch) -> None:
@@ -335,6 +391,20 @@ def test_accented_address_is_ordinary(web) -> None:
 
 def test_non_english_input_is_converted() -> None:
     assert scanner.normalize("https://m\u00fcnchen.de/x") == "https://xn--mnchen-3ya.de/x"
+
+
+def test_slow_site_cannot_hide_behind_a_trusted_one(scam, monkeypatch) -> None:
+    monkeypatch.setattr(scanner, "_SCAN_BUDGET_SECONDS", 0.5)
+
+    def slow(url, redirects, **_kwargs):
+        redirects.append(SCAM)
+        time.sleep(1.5)
+        return netsafe.FetchResult(True, None, SCAM, 200, "late", redirects)
+
+    monkeypatch.setattr(netsafe, "safe_fetch", slow)
+    report = scanner.scan("https://google.com/x")
+    assert report["destination"]["domain"] == "paypal-login.top"
+    assert report["verdict"]["id"] == "phishing"
 
 
 def test_slow_site_does_not_hold_up_the_scan(web, monkeypatch) -> None:

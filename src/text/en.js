@@ -41,10 +41,13 @@ export default {
   },
 
   box: {
-    label: "Website address to check",
-    placeholder: "Paste a link, for example https://example.com/login",
+    label: "Link or message to check",
+    placeholder: "Paste a link or message",
     paste: "Paste",
+    clear: "Clear",
     check: "Check link",
+    whichLink: "Which link do you want to check?",
+    onlyLink: "Only the link is sent to PhishNet. The rest of the message stays on your device.",
     tryExample: "Try an example:",
     examples: { real: "A real address", lookalike: "A look-alike", bank: "A bank scam style" },
   },
@@ -65,8 +68,10 @@ export default {
   },
 
   errors: {
-    empty: "Please paste a website address to check.",
-    nothing_to_paste: "There is nothing to paste. Copy the link first.",
+    empty: "Paste a link or message first.",
+    no_link: "There is no link in this text. PhishNet can only check links.",
+    choose_link: "Choose one of the links below first.",
+    nothing_to_paste: "There is nothing to paste. Copy the link or message first.",
     paste_blocked: "Your browser blocked pasting. Press and hold in the box, then tap Paste.",
     too_long: "This link is too long to check.",
     bad_characters: "A link can't have spaces, quotes or < > in it. Paste only the link itself.",
@@ -628,7 +633,7 @@ export default {
   },
 
   privacy: {
-    updated: "Last updated 26 December 2026",
+    updated: "Last updated 28 December 2026",
     body: [
       [
         "You need no account. We don't ask for your name, email or phone number.",
@@ -644,6 +649,7 @@ export default {
         "A random ID made by your browser, so that [History](/history) shows only your own checks.",
         "Your answer and comment, if you tell us whether a result was right. Please leave personal details out of the comment.",
       ],
+      "If you paste a whole message, your browser picks out the link. Only the link is sent to us, not the message.",
       "We use this to show you your results, and to find and fix mistakes in our checks.",
 
       "## Who can see a result",

@@ -321,9 +321,32 @@ h3 {
   display: flex;
 }
 
+.url-field .url-input {
+  padding-right: 52px;
+}
+
 .url-field .url-input:placeholder-shown {
   padding-right: 112px;
   text-overflow: ellipsis;
+}
+
+.clear-btn {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  bottom: 2px;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.clear-btn:hover {
+  color: var(--ink);
 }
 
 .paste-btn {
@@ -362,6 +385,7 @@ h3 {
 
 .url-input::placeholder {
   color: #8c86a3;
+  font-family: "Schibsted Grotesk", system-ui, sans-serif;
 }
 
 .url-input:focus {
@@ -456,6 +480,53 @@ h3 {
   border: 1px solid rgba(255, 107, 107, 0.35);
   font-weight: 600;
   font-size: 0.94rem;
+}
+
+/* When a pasted message has more than one link. */
+.link-choices {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+  text-align: left;
+}
+
+.link-choices p {
+  margin: 0;
+  font-weight: 600;
+}
+
+.link-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 11px 14px;
+  border: 1px solid rgba(191, 128, 255, 0.35);
+  border-radius: var(--radius);
+  background: #1b1629;
+  font-size: 0.94rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.link-choice:hover {
+  border-color: var(--cobalt);
+}
+
+.link-choice svg {
+  flex-shrink: 0;
+  color: var(--cobalt-ink);
+}
+
+.link-choice span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.box-note {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
 }
 
 /* Signature Component: .anatomy */

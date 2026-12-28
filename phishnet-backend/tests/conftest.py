@@ -26,15 +26,17 @@ class FakeWeb:
         self.fetched: list[str] = []
         self.age_lookups: list[str] = []
 
-    def fetch(self, url: str, **_kwargs) -> netsafe.FetchResult:
+    def fetch(self, url: str, redirects: list[str], forwards_to, **_kwargs) -> netsafe.FetchResult:
         self.fetched.append(url)
-        hops = list(self.redirects.get(url, []))
-        final = hops[-1] if hops else url
+        final = url
+        for hop in self.redirects.get(url, []):
+            redirects += [hop, *forwards_to(hop)]
+            final = redirects[-1]
         if final in self.down:
-            return netsafe.FetchResult(False, "unreachable", None, None, "", hops)
+            return netsafe.FetchResult(False, "unreachable", None, None, "", redirects)
         page, status = self.pages.get(final, PAGE), self.statuses.get(final, 200)
         return netsafe.FetchResult(
-            True, None, final, status, page, hops, self.types.get(final, "text/html")
+            True, None, final, status, page, redirects, self.types.get(final, "text/html")
         )
 
     def lookup(self, domain: str) -> dict:

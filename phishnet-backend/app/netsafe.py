@@ -9,11 +9,14 @@ import re
 import socket
 import ssl
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import cache, cached_property
-from urllib.parse import urljoin, urlsplit
+from itertools import islice
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
+import idna
 import requests
 import urllib3
 from bs4 import BeautifulSoup
@@ -288,15 +291,70 @@ _META_RE = re.compile(r"<meta\b[^>]{0,1000}>", re.IGNORECASE)
 _REFRESH_RE = re.compile(
     r"content\s*=\s*[\"']?\s*(\d{1,4})\s*[;,]\s*url\s*=\s*[\"']?([^\"'>\s]{1,2048})", re.IGNORECASE
 )
+_SCRIPT_LINK = r"[\"'](https?:(?:\\?/){2}[^\"'\s]{1,2048})[\"']"
 _SCRIPT_REDIRECT_RE = re.compile(
-    r"location(?:\.href)?\s*(?:=\s*|\.(?:replace|assign)\(\s*)[\"'](https?://[^\"'\s]{1,2048})[\"']"
+    r"\blocation(?:\.href)?\s*(?:=\s*|\.(?:replace|assign)\(\s*)"
+    rf"(?:{_SCRIPT_LINK}|([A-Za-z_$][\w$]{{0,40}})\s*[);}}<\r\n])"
 )
 _HIDDEN_BLOCK_RE = re.compile(r"<(script|style|noscript)\b.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
 _NOSCRIPT_RE = re.compile(r"<noscript\b.*?</noscript\s*>", re.IGNORECASE | re.DOTALL)
+_NEVER_IN_A_NAME_RE = re.compile(r"[\x00-\x20\x7f#%/:<>?@\[\\\]^|]")
+
+
+def as_browsers_read(link: str, base: str = "") -> str:
+    """Return the full address that browsers open for a link, so that we judge the same site.
+
+    To them "\\" is "/", so https://evil.top\\@google.com opens evil.top. Raises ValueError for
+    a link that no browser can open.
+    """
+    link = re.sub(r"[\t\r\n]", "", link).strip()
+    address = re.match(r"[^?#]*", link)[0]
+    read = address.replace("\\", "/")
+    scheme = re.match(r"https?(?=:)", read, re.IGNORECASE)
+    if scheme and scheme[0].lower() != urlsplit(base).scheme:
+        read = re.sub(":/*", "://", read, count=1)  # https:evil.top and https:////evil.top too
+    else:
+        read = re.sub(r"^(https?:|)//+", r"\1//", read, flags=re.IGNORECASE)
+    url = urljoin(base, read + link[len(address) :])
+
+    parsed = urlsplit(url)
+    host, port = parsed.hostname, parsed.port
+    if not host or ":" in host:  # not a web link, or an IPv6 address
+        return url
+    name = _name_looked_up(host)
+    if name == host:
+        return url
+    before = "".join(parsed.netloc.rpartition("@")[:2])
+    after = "" if port is None else f":{port}"
+    return parsed._replace(netloc=before + name + after).geturl()
+
+
+def _name_looked_up(host: str) -> str:
+    """Return the name browsers look up: google.com.evil.top for google.com%2eevil.top."""
+    if len(host) <= 2048 and ("%" in host or not host.isascii()):
+        host = idna.uts46_remap(unquote(host), std3_rules=False)
+    host = host.removesuffix(".")
+    if len(host) < 254 and not _NEVER_IN_A_NAME_RE.search(host):
+        parts = [
+            part if part.isascii() else "xn--" + part.encode("punycode").decode("ascii")
+            for part in host.split(".")
+        ]
+        if all(0 < len(part) < 64 for part in parts):
+            return ".".join(parts)
+    raise ValueError("not the name of a website")
 
 
 def page_redirect(html: str, base_url: str) -> str | None:
-    """Return where a page sends its visitors by itself, using meta refresh or a script.
+    """Return where a page sends its visitors by itself, using meta refresh or a script."""
+    link = _forwarding_link(html)
+    try:
+        return as_browsers_read(link, base_url) if link else None
+    except ValueError:
+        return None  # browsers stay on the page
+
+
+def _forwarding_link(html: str) -> str | None:
+    """Find the link in a page that forwards its visitors.
 
     Scripts are never run. They are only read on nearly empty pages, where forwarding is
     the page's whole purpose.
@@ -305,27 +363,37 @@ def page_redirect(html: str, base_url: str) -> str | None:
         if "refresh" in tag.lower():
             found = _REFRESH_RE.search(tag)
             if found and int(found[1]) <= 10:
-                return urljoin(base_url, html_lib.unescape(found[2]))
+                return html_lib.unescape(found[2])
     if len(html) <= 20_000:
         text = re.sub(r"<[^>]*>", " ", _HIDDEN_BLOCK_RE.sub(" ", html))
         if len(" ".join(text.split())) < 200:
-            found = _SCRIPT_REDIRECT_RE.search(html)
-            if found:
-                return found[1]
+            for found in islice(_SCRIPT_REDIRECT_RE.finditer(html), 5):
+                if not found[1]:  # var u = "https://..."; location.replace(u)
+                    name = re.escape(found[2])
+                    found = re.search(rf"(?<![\w$.]){name}\s*=\s*{_SCRIPT_LINK}", html)
+                if found:
+                    return found[1].replace("\\/", "/")
     return None
 
 
 def safe_fetch(
-    url: str, timeout: float = 6, max_redirects: int = 6, deadline: float | None = None
+    url: str,
+    timeout: float = 6,
+    max_redirects: int = 10,
+    deadline: float | None = None,
+    redirects: list[str] | None = None,
+    forwards_to: Callable[[str], list[str]] = lambda url: [],
 ) -> FetchResult:
     """Fetch an untrusted URL safely with manual redirect validation and a 1.5 MiB cap.
 
-    deadline is a time.monotonic() value after which no further request is made. A page with a
-    bad certificate is read too: nothing secret is sent to it, and scam pages often have one.
+    deadline is a time.monotonic() value after which no further request is made. redirects is
+    filled in along the way, for callers that can't wait for the last page. forwards_to returns
+    the addresses behind a page that only forwards people; such a page is not opened. A page with
+    a bad certificate is read too: nothing secret is sent to it, and scam pages often have one.
     """
     deadline = time.monotonic() + 30 if deadline is None else deadline
     current_url = url.strip()
-    redirects: list[str] = []
+    redirects = [] if redirects is None else redirects
     bad_certificates: list[str] = []
     unchecked_host = ""  # the host that is read without checking its certificate
     session = make_safe_session()
@@ -380,13 +448,17 @@ def safe_fetch(
                 continue
 
             if resp.status_code in (301, 302, 303, 307, 308) and "location" in resp.headers:
-                next_url = urljoin(current_url, resp.headers["location"])
                 status_code = resp.status_code
                 resp.close()
-                redirects.append(next_url)
+                # Letters that are not English arrive as raw bytes, one character for each.
+                location = re.sub(
+                    r"[^\x00-\x7f]", lambda c: quote(c[0], encoding="latin-1"), resp.headers["location"]
+                )
+                next_url = as_browsers_read(location, current_url)
+                redirects += [next_url, *forwards_to(next_url)]
                 if len(redirects) > max_redirects:
                     return failed("too-many-redirects", current_url, status_code)
-                current_url = next_url
+                current_url = redirects[-1]
                 continue
 
             html = ""
@@ -415,8 +487,8 @@ def safe_fetch(
 
             forward = page_redirect(html, current_url)
             if forward and forward not in (url, *redirects) and len(redirects) < max_redirects:
-                redirects.append(forward)
-                current_url = forward
+                redirects += [forward, *forwards_to(forward)]
+                current_url = redirects[-1]
                 continue
 
             return FetchResult(
@@ -439,6 +511,8 @@ def safe_fetch(
         return failed(
             "tls-error" if isinstance(exc, requests.exceptions.SSLError) else "unreachable"
         )
+    except ValueError:  # it forwards to an address that no browser can open
+        return failed("invalid-address")
     finally:
         session.close()
 
