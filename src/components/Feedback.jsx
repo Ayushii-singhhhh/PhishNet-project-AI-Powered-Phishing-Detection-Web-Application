@@ -1,32 +1,34 @@
 import { useState } from "react";
 
 import { sendFeedback } from "../api.js";
+import { t } from "../lib/language.js";
+import ErrorBanner from "./ErrorBanner.jsx";
 
 // For a clear verdict people say yes or no. Otherwise they tell us what it really was.
-const QUESTIONS = {
-  phishing: ["Was this result right?", ["Yes", "phishing"], ["No, it's wrong", "legitimate"]],
-  safe: ["Was this result right?", ["Yes", "legitimate"], ["No, it's wrong", "phishing"]],
-  other: ["Do you know what this link is?", ["It's a scam", "phishing"], ["It's safe", "legitimate"]],
-};
+function ask(verdict) {
+  const { wasItRight, yes, no, whatIsIt, scam, safe } = t.feedback;
+  if (verdict === "phishing") return [wasItRight, [yes, "phishing"], [no, "legitimate"]];
+  if (verdict === "safe") return [wasItRight, [yes, "legitimate"], [no, "phishing"]];
+  return [whatIsIt, [scam, "phishing"], [safe, "legitimate"]];
+}
 
 export default function Feedback({ report }) {
-  const verdict = report.verdict?.id;
-  const [question, ...answers] = QUESTIONS[verdict] || QUESTIONS.other;
+  const [question, ...answers] = ask(report.verdict?.id);
   const [label, setLabel] = useState("");
   const [comment, setComment] = useState("");
   const [step, setStep] = useState("ask"); // ask, tell, done
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(null);
 
   async function send(newLabel, text, next) {
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       await sendFeedback(report.id, newLabel, text);
       setLabel(newLabel);
       setStep(next);
     } catch (err) {
-      setError(err.message);
+      setError(err);
     } finally {
       setBusy(false);
     }
@@ -43,7 +45,7 @@ export default function Feedback({ report }) {
               type="button"
               className="btn btn-plain"
               disabled={busy}
-              onClick={() => send(value, "", text === "Yes" ? "done" : "tell")}
+              onClick={() => send(value, "", text === t.feedback.yes ? "done" : "tell")}
             >
               {text}
             </button>
@@ -58,7 +60,7 @@ export default function Feedback({ report }) {
           }}
         >
           <label htmlFor="feedback-comment" className="card-text">
-            Thanks, noted. Want to tell us more? Please leave out personal details.
+            {t.feedback.tellMore}
           </label>
           <textarea
             id="feedback-comment"
@@ -69,18 +71,14 @@ export default function Feedback({ report }) {
             onChange={(e) => setComment(e.target.value)}
           />
           <button type="submit" className="btn btn-plain" disabled={busy || !comment.trim()}>
-            Send
+            {t.feedback.send}
           </button>
         </form>
       )}
       <p className="card-text" role="status" style={{ margin: 0 }}>
-        {step === "done" && "Thank you. This helps us get better."}
+        {step === "done" && t.feedback.thanks}
       </p>
-      {error && (
-        <div className="error-banner" role="alert">
-          {error}
-        </div>
-      )}
+      <ErrorBanner error={error} />
     </section>
   );
 }

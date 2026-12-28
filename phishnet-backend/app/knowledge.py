@@ -10,53 +10,56 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from app import features
+
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
-# Platforms where anyone can publish under a subdomain (evil.github.io).
+# Platforms where anyone can publish under a subdomain (evil.weebly.com). Only the ones that
+# are missing from the public suffix list, which features.platform_of reads.
 FREE_HOSTS = (
-    "github.io",
-    "blogspot.com",
-    "weebly.com",
-    "wixsite.com",
-    "netlify.app",
-    "vercel.app",
-    "pages.dev",
-    "web.app",
-    "firebaseapp.com",
-    "herokuapp.com",
-    "glitch.me",
-    "replit.dev",
-    "workers.dev",
-    "wordpress.com",
     "000webhostapp.com",
-    "onrender.com",
-    "webflow.io",
-    "framer.app",
-    "my.canva.site",
     "amazonaws.com",
-    "azurewebsites.net",
+    "amplify.app",
+    "base44.app",
     "bolt.host",
-    "carrd.co",
-    "cloudfront.net",
-    "cpanel.site",
-    "framer.website",
+    "chatgpt.site",
+    "cloudapp.azure.com",
+    "craftum.io",
     "gitbook.io",
-    "gitlab.io",
+    "glide.page",
     "godaddysites.com",
-    "lovable.app",
-    "ngrok-free.app",
+    "jimdosite.com",
+    "linkpc.net",
+    "my.canva.site",
+    "mystrikingly.com",
     "nip.io",
-    "notion.site",
-    "r2.dev",
-    "replit.app",
+    "site123.me",
+    "softr.app",
     "sslip.io",
-    "square.site",
     "surge.sh",
+    "systeme.io",
     "temporary.site",
-    "trycloudflare.com",
-    "typedream.app",
     "wasmer.app",
+    "webador.com",
+    "webcindario.com",
+    "weebly.com",
     "windows.net",
+    "wordpress.com",
+    "zohosites.com",
+    "zohosites.in",
+)
+# On the public suffix list, but only their owners publish there.
+_NOT_FREE = frozenset(
+    {
+        "api.gov.uk",
+        "campaign.gov.uk",
+        "cdn.cloudflare.net",
+        "cloudflare.net",
+        "googleapis.com",
+        "service.gov.scot",
+        "service.gov.uk",
+        "withgoogle.com",
+    }
 )
 
 # Platforms where anyone can publish under a path (sites.google.com/view/evil).
@@ -66,12 +69,27 @@ FREE_PATH_HOSTS = frozenset(
         "docs.google.com",
         "storage.googleapis.com",
         "firebasestorage.googleapis.com",
+        "telegra.ph",
     }
 )
 
 # Suffixes whose registries only accept verified organisations: RBI-regulated banks,
 # regulated finance companies and government bodies.
-RESTRICTED_SUFFIXES = (".bank.in", ".fin.in", ".gov.in", ".gov")
+RESTRICTED_SUFFIXES = (".bank.in", ".fin.in", ".gov.in", ".nic.in", ".gov")
+
+# Addresses that open a chat, a group or a channel in a real app. Who is in it, nobody checks.
+CHAT_LINKS = {
+    "chat.whatsapp.com": "WhatsApp",
+    "api.whatsapp.com": "WhatsApp",
+    "wa.me": "WhatsApp",
+    "t.me": "Telegram",
+    "telegram.me": "Telegram",
+    "m.me": "Messenger",
+    "ig.me": "Instagram",
+    "discord.gg": "Discord",
+    "signal.me": "Signal",
+    "signal.group": "Signal",
+}
 
 # Trusted hosts with a page that forwards to any address given in the query string:
 # (host, path, parameter names). The destination is what needs checking.
@@ -85,6 +103,8 @@ REDIRECTORS = (
     ("linkedin.com", "/safety/go", ("url",)),
     ("safelinks.protection.outlook.com", "/", ("url",)),
 )
+
+_SEARCH_ENGINES = frozenset({"baidu", "bing", "duckduckgo", "google", "yahoo", "yandex"})
 
 RISKY_TLDS = frozenset(
     {
@@ -153,43 +173,60 @@ SCAM_CONTEXT = frozenset(KEYWORDS) | frozenset(
         "activate",
         "activation",
         "blocked",
+        "cashback",
+        "challan",
         "customercare",
         "customs",
+        "delivery",
+        "expired",
         "helpdesk",
         "helpline",
+        "lottery",
         "netbanking",
+        "package",
+        "packages",
         "parcel",
         "reactivate",
         "recovery",
+        "redeem",
         "redelivery",
         "reset",
         "reward",
         "rewards",
+        "rewardz",
+        "shipment",
         "suspended",
         "security",
         "support",
         "track",
         "tracking",
+        "unblock",
         "upi",
         "validate",
+        "yono",
     }
 )
+# Extra words that point to a scam when they stand apart from the name (jio-offer). Joined to it
+# they are often the brand's own: capitaloneoffers.com, shopeepay.com.br.
+_OFFER_WORDS = frozenset({"bonus", "offer", "offers", "pay", "recharge"})
 # Extra words accepted when glued straight onto a distinctive brand name (hdfccard, sbionline).
-GLUED_CONTEXT = SCAM_CONTEXT | {"bank", "card", "care", "help", "online"}
+GLUED_CONTEXT = SCAM_CONTEXT | {"bank", "card", "care", "credit", "help", "online"}
 
 # Words a page title may combine with a brand name when it claims to be that brand.
 _CLAIM_WORDS = SCAM_CONTEXT | {
-    "access", "business", "center", "centre", "for", "help", "home", "in", "log", "mail", "my",
-    "of", "official", "online", "page", "pay", "sign", "site", "the", "to", "up", "verified",
-    "web", "website", "welcome", "your",
+    "access", "app", "business", "center", "centre", "customer", "document", "documents",
+    "download", "file", "files", "for", "help", "home", "in", "installer", "interface", "log",
+    "mail", "my", "of", "official", "online", "page", "pay", "portal", "reader", "service",
+    "services", "setup", "shared", "sign", "site", "team", "the", "to", "up", "verified",
+    "viewer", "web", "website", "welcome", "your",
+}  # fmt: skip
+# More such words, for a page that asks for secrets or that anyone could have made. Elsewhere
+# they are ordinary: "HDFC Credit Card" may be the title of a comparison.
+_SERVICE_WORDS = _CLAIM_WORDS | _OFFER_WORDS | {
+    "apply", "bank", "banking", "card", "cards", "care", "credit", "debit", "department", "free",
+    "gift", "government", "india", "mobile", "net", "number", "status",
 }  # fmt: skip
 _LOGIN_WORDS = frozenset({"login", "log", "sign", "signin", "verify", "verification", "account"})
-
-# Letters from other alphabets that look like Latin ones.
-_CONFUSABLES = str.maketrans(
-    "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u04bb\u0501\u051b\u051d\u0261\u03bf\u03b1\u03bd\u03c1\u0131\u043a\u043c\u0442\u0432\u043d",
-    "aeopcyxijshdqwgoavpikmtbh",
-)
 
 _LEET_BASE = str.maketrans(
     {
@@ -203,6 +240,14 @@ _LEET_BASE = str.maketrans(
     }
 )
 
+# Capitals the size of small letters. No address may contain them, but page titles do.
+_SMALL_CAPITALS = str.maketrans("ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ", "abcdefghijklmnoprstuvwyz")
+
+# The digits that LOOKALIKE_LETTERS may give in place of a letter, as patterns.
+_LOOKS_LIKE = str.maketrans(
+    {"a": "[a4]", "e": "[e3]", "i": "[i1]", "l": "[l1]", "o": "[o0]", "s": "[s5]", "t": "[t7]"}
+)
+
 
 def _load_curated(path: Path) -> set[str]:
     if not path.is_file():
@@ -213,6 +258,13 @@ def _load_curated(path: Path) -> set[str]:
         if line and not line.startswith("#"):
             domains.add(line)
     return domains
+
+
+def _load_lookalike_letters(path: Path) -> dict[int, str]:
+    """Return which plain letter each foreign letter looks like."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    pairs = [line.split() for line in lines if not line.startswith("#")]
+    return {ord(letter): plain for plain, letters in pairs for letter in letters}
 
 
 def _load_blocklist(path: Path) -> set[str]:
@@ -243,9 +295,11 @@ class Brand:
     tokens: tuple[str, ...]
     generic: bool = False
     typos: bool = True
+    inside: bool = True
     not_typos: frozenset[str] = frozenset()
     page_names: tuple[str, ...] = ()
     on_error_pages: bool = False
+    topic: bool = False
 
 
 def _load_brands(path: Path, curated: set[str]) -> dict[str, Brand]:
@@ -260,9 +314,11 @@ def _load_brands(path: Path, curated: set[str]) -> dict[str, Brand]:
             tokens=tuple(entry.get("tokens", [key])),
             generic=entry.get("generic", False),
             typos=entry.get("typos", True),
+            inside=entry.get("inside", True),
             not_typos=frozenset(entry.get("not_typos", ())),
             page_names=tuple(entry.get("page_names", ())),
             on_error_pages=entry.get("on_error_pages", False),
+            topic=entry.get("topic", False),
         )
 
     covered = {d for b in brands.values() for d in b.official}
@@ -270,9 +326,8 @@ def _load_brands(path: Path, curated: set[str]) -> dict[str, Brand]:
     for domain in sorted(curated - covered):
         label = domain.split(".", 1)[0]
         if len(label) >= 4 and label not in skip and label not in brands:
-            brands[label] = Brand(
-                key=label, name=label.capitalize(), official=(domain,), tokens=(label,)
-            )
+            name = raw["names"].get(label, label.capitalize())
+            brands[label] = Brand(key=label, name=name, official=(domain,), tokens=(label,))
     return brands
 
 
@@ -283,9 +338,17 @@ BLOCKLIST: set[str] = _load_blocklist(
     else DATA_DIR / "blocklist.txt"
 )
 COUNTRY_SITES: set[str] = _load_curated(DATA_DIR / "brand_country_sites.txt")
+POPULAR: set[str] = _load_curated(DATA_DIR / "popular_sites.txt")
 BRANDS: dict[str, Brand] = _load_brands(DATA_DIR / "brands.toml", CURATED)
 BRAND_BY_TOKEN: dict[str, Brand] = {t: b for b in BRANDS.values() for t in b.tokens}
-OFFICIAL: set[str] = CURATED | {d for b in BRANDS.values() for d in b.official}
+# Brand names that may have digits for letters, though not for the first: 1cloud is a number.
+_DIGIT_SPELLINGS = {
+    token: re.compile(token[0] + token[1:].translate(_LOOKS_LIKE))
+    for token, brand in BRAND_BY_TOKEN.items()
+    if len(token) >= 6 and not brand.generic
+}
+OFFICIAL: set[str] = CURATED | POPULAR | {d for b in BRANDS.values() for d in b.official}
+LOOKALIKE_LETTERS: dict[int, str] = _load_lookalike_letters(DATA_DIR / "lookalike_letters.txt")
 
 
 def popularity(registrable: str) -> dict[str, bool]:
@@ -302,10 +365,11 @@ def is_blocked(host: str, registrable: str) -> bool:
 
 
 def _leetspeak_variants(text: str) -> list[str]:
+    """Return the ways people may read text: paypa1 as paypal, rnicrosoft as microsoft."""
     base = (text or "").lower().translate(_LEET_BASE)
-    if "1" in base:
-        return [base.replace("1", "l"), base.replace("1", "i")]
-    return [base]
+    variants = [base.replace("1", "l"), base.replace("1", "i")]
+    variants += [v.replace("rn", "m").replace("vv", "w") for v in variants]
+    return list(dict.fromkeys(variants))
 
 
 def _edit_distance_one(a: str, b: str) -> bool:
@@ -341,7 +405,15 @@ def is_shared_host(host: str) -> bool:
     h = (host or "").strip().lower()
     if h in FREE_PATH_HOSTS:
         return True
-    return any(h.endswith(f".{fh}") and h != f"www.{fh}" for fh in FREE_HOSTS)
+    if any(h.endswith(f".{fh}") and h != f"www.{fh}" for fh in FREE_HOSTS):
+        return True
+    platform = features.platform_of(h)
+    return platform is not None and platform not in _NOT_FREE
+
+
+def restricted_ending(registrable: str) -> str | None:
+    """Return the ending of a domain that only a verified bank or government body can get."""
+    return next((s for s in RESTRICTED_SUFFIXES if f".{registrable}".endswith(s)), None)
 
 
 def _is_genuine(registrable: str) -> bool:
@@ -349,13 +421,21 @@ def _is_genuine(registrable: str) -> bool:
     return (
         registrable in OFFICIAL
         or registrable in COUNTRY_SITES
-        or f".{registrable}".endswith(RESTRICTED_SUFFIXES)
+        or restricted_ending(registrable) is not None
+        or re.search(r"\.gov\.[a-z]{2}$", registrable) is not None  # incometax.gov.eg
     )
 
 
 def same_owner(domain_a: str, domain_b: str) -> bool:
     """Return True if both registrable domains officially belong to one brand."""
     return any(domain_a in b.official and domain_b in b.official for b in BRANDS.values())
+
+
+def is_search_page(url: str) -> bool:
+    """Return True for the front page of a search engine, where scam pages send our checks."""
+    parsed = urlsplit(url)
+    ext, registrable, _ = features.split_domain((parsed.hostname or "").lower())
+    return ext.domain in _SEARCH_ENGINES and parsed.path in ("", "/") and _is_genuine(registrable)
 
 
 def official_name(registrable: str) -> str | None:
@@ -384,42 +464,85 @@ def _plain(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
 
 
-def readable_label(label: str) -> str:
-    """Decode a punycode label and replace look-alike letters: xn--pypal-4ve -> paypal."""
+def _without_accents(label: str) -> str:
+    """Decode a punycode label and remove its accents: xn--mnchen-3ya -> munchen."""
     if not label.startswith("xn--"):
         return label
     try:
-        decoded = label.encode("ascii").decode("idna")
+        return _plain(label[4:].encode("ascii").decode("punycode"))
     except UnicodeError:
         return label
-    return _plain(decoded.lower().translate(_CONFUSABLES))
+
+
+def has_foreign_letters(label: str) -> bool:
+    """Return True if a label has letters from another alphabet, not just accents (é, ü)."""
+    return not _without_accents(label).isascii()
+
+
+def readable_label(label: str) -> str:
+    """Return a punycode label the way people read it: xn--pypal-4ve -> paypal."""
+    if not label.startswith("xn--"):
+        return label
+    text = _without_accents(label).translate(LOOKALIKE_LETTERS)
+    for name in sorted(BRAND_BY_TOKEN, key=len, reverse=True):
+        text, found = re.subn(name.translate(_LOOKS_LIKE), name, text)  # goog1e -> google
+        if found:
+            break
+    return text
+
+
+_TITLE_BREAK_RE = re.compile(r"\s+[-\u2013\u2014]\s+|[|:\u00b7\u2022]")
 
 
 def page_brand(
-    names: tuple[str, ...], host: str, registrable: str, sensitive: bool
+    names: tuple[str, ...], host: str, registrable: str, sensitive: bool, established: bool = False
 ) -> Brand | None:
     """Return the brand a page's title claims to be, when the site is not that brand's.
 
     "Instagram Login" or "Sign in to your Microsoft account" is a claim; an article titled
-    "How to close a PayPal account" is not. sensitive means the page asks for secrets.
+    "How to close a PayPal account" is not. sensitive means the page asks for secrets, and
+    established that the site is years old: a headline there may well start with "OpenAI: ", so
+    without a form only a title that says nothing else counts.
     """
-    reg = registrable.lower()
-    if not is_shared_host(host) and _is_genuine(reg):
+    shared = is_shared_host(host)
+    if not shared and _is_genuine(registrable.lower()):
         return None
+    whole = established and not sensitive
     for name in names:
-        text = _plain(name.lower())
+        text = _plain(name.lower()).translate(_SMALL_CAPITALS).translate(LOOKALIKE_LETTERS)
         for brand in BRANDS.values():
-            if any(text.startswith(p) or f"| {p}" in text for p in brand.page_names):
+            if any(
+                text == p if whole else text.startswith(p) or f"| {p}" in text
+                for p in brand.page_names
+            ):
                 return brand
-        for segment in re.split(r"\s+[-\u2013\u2014]\s+|[|:\u00b7\u2022]", text):
-            words = re.findall(r"\w+", segment)
-            for word in words:
-                brand = BRAND_BY_TOKEN.get(word)
-                if brand is None or brand.on_error_pages or not (set(words) - {word}) <= _CLAIM_WORDS:
-                    continue
-                everyday = brand.generic or len(word) < 4
-                if not everyday or (sensitive and _LOGIN_WORDS & set(words)):
+        for variant in dict.fromkeys([text, *_leetspeak_variants(text)]):
+            for part in [variant] if whole else _TITLE_BREAK_RE.split(variant):
+                brand = _named_by(re.findall(r"\w+", part), sensitive or shared, established)
+                if brand:
                     return brand
+    return None
+
+
+def _named_by(words: list[str], risky: bool, established: bool) -> Brand | None:
+    """Return the brand a title names, if it says little else.
+
+    risky means that the page asks for secrets, or that anyone could have made it.
+    """
+    for start in range(len(words)):
+        for end in range(start + 1, min(start + 4, len(words)) + 1):
+            token = "".join(words[start:end])  # state bank of india, trust wallet
+            brand = BRAND_BY_TOKEN.get(token)
+            if brand is None or brand.on_error_pages:
+                continue
+            if brand.topic and (established or not risky):
+                continue
+            rest = set(words[:start] + words[end:]) - set(brand.tokens)
+            if not rest <= (_SERVICE_WORDS if risky else _CLAIM_WORDS):
+                continue
+            everyday = brand.generic or len(token) < 4
+            if not everyday or (risky and _LOGIN_WORDS & set(words)):
+                return brand
     return None
 
 
@@ -475,8 +598,8 @@ def brand_check(
     """Detect brand impersonation in a hostname, or a brand name used in the URL path.
 
     kind is "lookalike" or "typosquat" (strong), "same-name" (the brand's exact name on a
-    suffix it is not known to use, which is often a genuine country site), "contains" (medium:
-    the name is part of an invented word) or "path" (weak).
+    suffix it is not known to use, which may be a genuine country site), "contains" (medium:
+    the name is part of an invented word) or "path" (weak, except on free hosting).
     """
     reg = (registrable or "").strip().lower()
     disguised = (label or "").lower().startswith("xn--")
@@ -511,7 +634,9 @@ def brand_check(
 
     # 3. Brand name inside a longer name, including digit swaps (paypa1-login)
     has_context = any(
-        _made_of(token, SCAM_CONTEXT) for _, part in parts for token in _tokens(part)
+        token in _OFFER_WORDS or _made_of(token, SCAM_CONTEXT)
+        for _, part in parts
+        for token in _tokens(part)
     )
     for where, part in parts:
         for variant in _leetspeak_variants(part):
@@ -521,6 +646,10 @@ def brand_check(
                 found = _token_brand(token, has_context)
                 if found:
                     return _hit(*found, "lookalike", where)
+        for token in _tokens(part):  # the name anywhere, with digits in it: kuc0inlgin5
+            for name, spelling in _DIGIT_SPELLINGS.items():
+                if name not in token and spelling.search(token):
+                    return _hit(BRAND_BY_TOKEN[name], name, "lookalike", where)
 
     # 4. A distinctive brand name at either end of an invented word (coinbaseguard)
     for where, part in parts:
@@ -529,10 +658,13 @@ def brand_check(
                 if (
                     len(name) >= 6
                     and token != name
+                    and brand.inside
                     and not brand.generic
-                    and token not in brand.not_typos
+                    and not token.startswith(tuple(brand.not_typos))
                     and (token.startswith(name) or token.endswith(name))
                 ):
+                    if where == "domain" and brand.typos and len(token) == len(name) + 1:
+                        return _hit(brand, name, "typosquat", where)  # microsofth
                     return _hit(brand, name, "lookalike" if shared else "contains", where)
 
     # 5. One letter away from a brand name of 6 letters or more
@@ -548,12 +680,18 @@ def brand_check(
             ):
                 return _hit(brand, token, "typosquat", "domain")
 
-    # 6. Weak signal: brand name as a whole word in the URL path
-    for variant in _leetspeak_variants(path or ""):
-        for token in _tokens(variant):
-            brand = BRAND_BY_TOKEN.get(token)
-            if brand and len(token) >= 5 and not brand.generic:
-                return _hit(brand, token, "path", "path")
+    # 6. A folder or page named after a brand: example.com/paypal/login. On free hosting the
+    # path is the publisher's own name for the site, so any mention counts there. Elsewhere
+    # it does not: news articles are full of brand names.
+    for folder in (path or "").split("/"):
+        for variant in _leetspeak_variants(folder):
+            words = _tokens(variant)
+            for token in words:
+                brand = BRAND_BY_TOKEN.get(token)
+                if brand is None or len(token) < 5 or brand.generic:
+                    continue
+                if shared or not (brand.topic or set(words) - {token} - _CLAIM_WORDS):
+                    return _hit(brand, token, "path", "path")
 
     return None
 

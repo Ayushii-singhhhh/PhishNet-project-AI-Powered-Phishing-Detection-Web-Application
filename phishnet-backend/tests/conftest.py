@@ -6,7 +6,9 @@ import pytest
 
 from app import feeds, netsafe, rdap, scanner
 
-GOOD_TLS = {"reachable": True, "verified": True, "issuer": "Test CA", "age_days": 60, "error": None}
+GOOD_TLS = {
+    "reachable": True, "verified": True, "invalid": False, "issuer": "Test CA", "age_days": 60, "error": None,
+}  # fmt: skip
 OLD_DOMAIN = {"found": True, "age_days": 4000, "expires_in_days": 700}
 PAGE = "<html><body><a href='/about'>About</a><p>Hello</p></body></html>"
 
@@ -18,6 +20,8 @@ class FakeWeb:
         self.redirects: dict[str, list[str]] = {}
         self.pages: dict[str, str] = {}
         self.ages: dict[str, dict] = {}
+        self.statuses: dict[str, int] = {}
+        self.types: dict[str, str] = {}
         self.down: set[str] = set()
         self.fetched: list[str] = []
         self.age_lookups: list[str] = []
@@ -28,7 +32,10 @@ class FakeWeb:
         final = hops[-1] if hops else url
         if final in self.down:
             return netsafe.FetchResult(False, "unreachable", None, None, "", hops)
-        return netsafe.FetchResult(True, None, final, 200, self.pages.get(final, PAGE), hops)
+        page, status = self.pages.get(final, PAGE), self.statuses.get(final, 200)
+        return netsafe.FetchResult(
+            True, None, final, status, page, hops, self.types.get(final, "text/html")
+        )
 
     def lookup(self, domain: str) -> dict:
         self.age_lookups.append(domain)

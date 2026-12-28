@@ -13,6 +13,10 @@ import pytest
 from app import netsafe
 
 CERTIFICATE = str(Path(__file__).with_name("localhost.pem"))
+HELLO = "<title>Hello</title>"
+
+# Reading a page behind a bad certificate is what some of these tests are about.
+pytestmark = pytest.mark.filterwarnings("ignore:Unverified HTTPS request")
 
 
 @pytest.mark.parametrize(
@@ -119,15 +123,19 @@ def https_port(monkeypatch: pytest.MonkeyPatch):
 
     class Page(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            self.send_response(200)
+            target = self.path.removeprefix("/to/")
+            self.send_response(200 if target == self.path else 302)
+            if target != self.path:
+                self.send_header("Location", target)
             self.end_headers()
-            self.wfile.write(b"<title>Hello</title>")
+            self.wfile.write(HELLO.encode())
 
         def log_message(self, *_args) -> None:
             pass
 
     monkeypatch.setenv("PHISHNET_ALLOW_PRIVATE", "1")
     server = HTTPServer(("127.0.0.1", 0), Page)
+    server.handle_error = lambda *_args: None  # a visitor who distrusts the certificate hangs up
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(CERTIFICATE)
     server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -138,21 +146,87 @@ def https_port(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_certificates_are_checked(https_port: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    def fetched(host: str) -> tuple[bool, str | None]:
+    def fetched(host: str) -> tuple[str, list[str]]:
         result = netsafe.safe_fetch(f"https://{host}:{https_port}/")
-        return result.ok, result.error
+        return result.html, result.bad_certificates
 
-    def verified(host: str) -> tuple[bool, bool]:
+    def checked(host: str) -> tuple[bool, bool, bool]:
         tls = netsafe.tls_info(host, https_port)
-        return tls["reachable"], tls["verified"]
+        return tls["reachable"], tls["verified"], tls["invalid"]
 
-    assert fetched("localhost") == (False, "tls-error")
-    assert verified("localhost") == (True, False)
+    # The page is read all the same, but the problem is reported.
+    assert fetched("localhost") == (HELLO, ["localhost"])
+    assert checked("localhost") == (True, False, True)
 
     trusting = ssl.create_default_context(cafile=CERTIFICATE)
-    monkeypatch.setattr(netsafe, "_fetch_context", lambda: trusting)
-    monkeypatch.setattr(netsafe, "_system_context", lambda: trusting)
-    assert fetched("localhost") == (True, None)
-    assert verified("localhost") == (True, True)
-    assert fetched("127.0.0.1") == (False, "tls-error")  # a trusted certificate for another name
-    assert verified("127.0.0.1") == (True, False)
+    unverified = netsafe._tls_context
+    monkeypatch.setattr(
+        netsafe, "_tls_context", lambda verify: trusting if verify else unverified(False)
+    )
+    assert fetched("localhost") == (HELLO, [])
+    assert checked("localhost") == (True, True, False)
+    assert fetched("127.0.0.1") == (HELLO, ["127.0.0.1"])  # a certificate for another name
+    assert checked("127.0.0.1") == (True, False, True)
+
+
+def test_forgotten_issuer_is_not_a_bad_certificate(
+    https_port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Browsers find the issuer themselves, so visitors of such a site see no warning."""
+    monkeypatch.setattr(netsafe, "_MISSING_ISSUER", {18})  # what OpenSSL says of the test one
+    result = netsafe.safe_fetch(f"https://localhost:{https_port}/")
+    assert (result.html, result.bad_certificates) == (HELLO, [])
+    assert netsafe.tls_info("localhost", https_port)["invalid"] is False
+
+
+def test_certificate_for_the_www_address_is_good_enough(
+    https_port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Browsers then open www.site.com by themselves."""
+    trusting = ssl.create_default_context(cafile=CERTIFICATE)
+    monkeypatch.setattr(netsafe, "_tls_context", lambda verify: trusting)
+    monkeypatch.setattr(netsafe, "resolve_public", lambda host, port: "127.0.0.1")
+    other_name = ssl.SSLCertVerificationError()
+    other_name.verify_code = netsafe._OTHER_NAME
+    assert netsafe._browsers_warn(other_name, "www.localhost", https_port) is False
+    assert netsafe._browsers_warn(other_name, "localhost", https_port) is True
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type", "text"),
+    [
+        ("नमस्ते".encode(), "text/html", "नमस्ते"),
+        ("नमस्ते".encode(), "text/html; charset=UTF-8", "नमस्ते"),
+        ("café".encode("latin1"), "text/html; charset=iso-8859-1", "café"),
+        (b'<meta charset="windows-1251">' + "банк".encode("cp1251"), "text/html", '<meta charset="windows-1251">банк'),
+        # Names that Python knows, but that no web page may use, or that nobody knows
+        (b"abc", "text/html; charset=punycode", "abc"),
+        (b"abc", "text/html; charset=idna", "abc"),
+        (b"abc", "text/html; charset=nonsense", "abc"),
+        (b"\xff", "text/html", "\ufffd"),
+    ],
+)
+def test_pages_are_decoded_like_in_a_browser(body: bytes, content_type: str, text: str) -> None:
+    assert netsafe._decode(body, content_type) == text
+
+
+def test_each_site_on_the_way_has_its_own_certificate_check(
+    https_port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions: list[bool] = []
+    make = netsafe.make_safe_session
+    monkeypatch.setattr(
+        netsafe, "make_safe_session", lambda verify=True: sessions.append(verify) or make(verify)
+    )
+    start = f"https://localhost:{https_port}/to/https://127.0.0.1:{https_port}/"
+    result = netsafe.safe_fetch(start)
+    assert (result.html, result.bad_certificates) == (HELLO, ["localhost", "127.0.0.1"])
+    assert sessions == [True, False, True, False]
+
+
+@pytest.mark.parametrize(
+    ("status", "html", "seen"),
+    [(200, HELLO, True), (None, HELLO, True), (404, HELLO, False), (403, HELLO, False), (200, " ", False)],
+)
+def test_an_error_page_is_not_the_page(status: int | None, html: str, seen: bool) -> None:
+    assert netsafe.FetchResult(True, None, "https://a.com/", status, html).seen is seen

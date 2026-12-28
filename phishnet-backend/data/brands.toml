@@ -1,15 +1,23 @@
 # Brands that scammers copy, and the domains each brand really owns.
 #
 # official  Domains the brand owns. Never flagged as impersonation; the first is shown to users.
+#           If brands share one (Google and Google Pay), it is named after the first in this file.
 # tokens    Names to look for in other addresses (default: the table key).
 # generic   The name is also an everyday word (visa, chase, apple). It is only treated as
 #           impersonation next to a scam word such as "login" or "kyc". Names shorter than
 #           4 letters (sbi, ups) always work this way.
 # typos     Set to false when one-letter variations are mostly unrelated words.
+# inside    Set to false when the name often turns up inside unrelated names (dedicloud).
 # page_names Titles that only this brand's own pages use.
 # on_error_pages  The company's name appears in block pages it shows for other people's sites,
 #           so its name in a page title means nothing.
-# not_typos Real words that are one letter away from the brand name.
+# topic     Many sites write about it (Aadhaar, FASTag). On an old site, its name in a page
+#           title or in the path means nothing.
+# not_typos Real words or sites that are one letter away from the brand name, or that contain
+#           it. Longer names that begin with one of them are left alone too.
+#
+# Before adding a domain to official, check who owns it: the certificate often names the company.
+# fkrt.co and air-india.com look right, but do not belong to Flipkart and Air India.
 #
 # Domains in top_domains.txt that are not listed here become brands automatically.
 
@@ -19,11 +27,129 @@ not_brands = [
   "canva", "india", "cred",
 ]
 
-# --- India: banks, payments, government, telecom -------------------------------------------
+# How to write the names of the brands that are only listed in top_domains.txt.
+[names]
+aliexpress = "AliExpress"
+americanexpress = "American Express"
+bankofamerica = "Bank of America"
+capitalone = "Capital One"
+fedex = "FedEx"
+geeksforgeeks = "GeeksforGeeks"
+godaddy = "GoDaddy"
+hsbc = "HSBC"
+leetcode = "LeetCode"
+metamask = "MetaMask"
+npmjs = "npm"
+pypi = "PyPI"
+stackoverflow = "Stack Overflow"
+usps = "USPS"
+wellsfargo = "Wells Fargo"
+
+# --- India: government services ---------------------------------------------------------------
+[brand.aadhaar]
+name = "Aadhaar"
+topic = true
+tokens = ["aadhaar", "aadhar", "myaadhaar", "myaadhar", "uidai"]
+official = ["uidai.gov.in"]
+not_typos = ["aadharhousing", "aadharcapital"]
+
+[brand.incometax]
+name = "Income Tax Department"
+topic = true
+tokens = ["incometax", "incometaxindia", "incometaxefiling"]
+official = ["incometax.gov.in", "incometaxindia.gov.in"]
+
+[brand.pancard]
+name = "PAN card service"
+topic = true
+tokens = ["pancard", "epancard", "pan", "utiitsl"]
+official = ["incometax.gov.in", "proteantech.in", "protean-tinpan.com", "utiitsl.com", "myutiitsl.com"]
+
+[brand.epfo]
+name = "EPFO"
+topic = true
+tokens = ["epfo", "epfindia"]
+official = ["epfindia.gov.in", "epfo.gov.in"]
+
+[brand.echallan]
+name = "Parivahan (e-Challan)"
+topic = true
+tokens = ["echallan", "parivahan", "mparivahan", "parivahansewa", "rto"]
+official = ["parivahan.gov.in"]
+not_typos = ["achallan"]
+
+[brand.fastag]
+name = "FASTag"
+topic = true
+tokens = ["fastag", "fasttag", "netcfastag"]
+typos = false
+official = ["ihmcl.co.in"]
+
+[brand.pmkisan]
+name = "PM-Kisan"
+topic = true
+tokens = ["pmkisan", "pmkisaan", "pmkisanyojana", "pmkisansammannidhi"]
+official = ["pmkisan.gov.in"]
+
+[brand.ayushman]
+name = "Ayushman Bharat"
+topic = true
+tokens = ["pmjay", "ayushmanbharat", "ayushmancard"]
+official = ["pmjay.gov.in"]
+
+[brand.pmawas]
+name = "PM Awas Yojana"
+topic = true
+tokens = ["pmawas", "pmawasyojana", "pmaymis"]
+official = ["pmaymis.gov.in", "pmay-urban.gov.in"]
+
+[brand.eshram]
+name = "e-Shram"
+topic = true
+official = ["eshram.gov.in"]
+
+[brand.passportindia]
+name = "Passport Seva"
+topic = true
+tokens = ["passportindia", "passportseva"]
+official = ["passportindia.gov.in"]
+
+[brand.digilocker]
+name = "DigiLocker"
+topic = true
+official = ["digilocker.gov.in"]
+
+[brand.cybercrime]
+name = "National Cyber Crime Portal"
+generic = true
+topic = true
+official = ["cybercrime.gov.in"]
+
+[brand.indiapost]
+name = "India Post"
+tokens = ["indiapost", "indianpost"]
+official = ["indiapost.gov.in"]
+
+[brand.rbi]
+name = "Reserve Bank of India"
+topic = true
+tokens = ["rbi", "reservebankofindia"]
+official = ["rbi.org.in"]
+
+[brand.lic]
+name = "LIC of India"
+topic = true
+tokens = ["lic", "licindia", "licofindia"]
+official = ["licindia.in"]
+
+# --- India: banks -----------------------------------------------------------------------------
 [brand.sbi]
 name = "State Bank of India"
-tokens = ["sbi", "onlinesbi", "yonosbi", "sbiyono"]
-official = ["sbi.bank.in", "sbi.co.in", "onlinesbi.sbi", "bank.sbi", "onlinesbi.com", "sbicard.com", "sbilife.co.in"]
+tokens = ["sbi", "onlinesbi", "yonosbi", "sbiyono", "sbicard", "statebankofindia"]
+official = [
+  "sbi.bank.in", "sbi.co.in", "onlinesbi.sbi", "bank.sbi", "yono.sbi", "sbiyono.sbi", "onlinesbi.com",
+  "sbicard.com", "sbilife.co.in",
+]
 
 [brand.hdfcbank]
 name = "HDFC Bank"
@@ -35,27 +161,422 @@ name = "ICICI Bank"
 tokens = ["icicibank", "icici"]
 official = ["icici.bank.in", "icicibank.com", "icicidirect.com", "icicilombard.com"]
 
+[brand.axisbank]
+name = "Axis Bank"
+official = ["axis.bank.in", "axisbank.com"]
+not_typos = ["axosbank"]
+
+[brand.kotak]
+name = "Kotak Mahindra Bank"
+tokens = ["kotak", "kotakbank", "kotakmahindra"]
+official = ["kotak.bank.in", "kotak.com", "kotaklife.com", "kotaksecurities.com"]
+
 [brand.pnb]
 name = "Punjab National Bank"
-tokens = ["pnb", "pnbindia", "netpnb"]
-official = ["pnbindia.in", "netpnb.com"]
+tokens = ["pnb", "pnbindia", "netpnb", "pnbone", "punjabnationalbank"]
+official = ["pnb.bank.in", "pnbindia.in", "netpnb.com"]
+not_typos = ["pbone"]
+
+[brand.bankofbaroda]
+name = "Bank of Baroda"
+tokens = ["bankofbaroda", "bobworld", "bobcard"]
+official = ["bankofbaroda.bank.in", "bankofbaroda.in", "bankofbaroda.com", "bobcard.co.in"]
+
+[brand.canarabank]
+name = "Canara Bank"
+official = ["canarabank.bank.in", "canarabank.com"]
+
+[brand.unionbankofindia]
+name = "Union Bank of India"
+official = ["unionbankofindia.bank.in", "unionbankofindia.co.in"]
+
+[brand.unionbank]
+name = "Union Bank of India"
+generic = true
+official = ["unionbankofindia.bank.in"]
+
+[brand.bankofindia]
+name = "Bank of India"
+official = ["bankofindia.bank.in", "bankofindia.co.in"]
+
+[brand.centralbankofindia]
+name = "Central Bank of India"
+official = ["centralbank.bank.in", "centralbankofindia.co.in"]
+
+[brand.indianbank]
+name = "Indian Bank"
+official = ["indianbank.bank.in", "indianbank.in"]
+
+[brand.southindianbank]
+name = "South Indian Bank"
+official = ["southindianbank.bank.in", "southindianbank.com"]
+
+[brand.idfcfirst]
+name = "IDFC FIRST Bank"
+tokens = ["idfcfirst", "idfcfirstbank", "idfcbank", "idfc"]
+official = ["idfcfirst.bank.in", "idfcfirstbank.com", "idfcbank.com", "idfcfr.in"]
+
+[brand.yesbank]
+name = "YES BANK"
+official = ["yes.bank.in", "yesbank.in"]
+not_typos = ["resbank"]
+
+[brand.indusind]
+name = "IndusInd Bank"
+tokens = ["indusind", "indusindbank"]
+official = ["indusind.bank.in", "indusind.com"]
+not_typos = ["indusindinsurance", "indusindnipponlife"]
+
+[brand.idbibank]
+name = "IDBI Bank"
+tokens = ["idbibank", "idbi"]
+official = ["idbi.bank.in", "idbibank.in", "idbibank.co.in"]
+
+[brand.ucobank]
+name = "UCO Bank"
+official = ["uco.bank.in", "ucobank.com"]
+not_typos = ["ecobank"]
+
+[brand.iob]
+name = "Indian Overseas Bank"
+tokens = ["iob", "iobnet", "indianoverseasbank"]
+official = ["iob.bank.in", "iob.in", "iobnet.co.in"]
+typos = false
+
+[brand.bankofmaharashtra]
+name = "Bank of Maharashtra"
+official = ["bankofmaharashtra.bank.in", "bankofmaharashtra.in"]
+
+[brand.federalbank]
+name = "Federal Bank"
+generic = true
+official = ["federal.bank.in", "federalbank.co.in"]
+
+[brand.rblbank]
+name = "RBL Bank"
+official = ["rbl.bank.in", "rblbank.com"]
+not_typos = ["rbcbank"]
+
+[brand.bandhanbank]
+name = "Bandhan Bank"
+official = ["bandhan.bank.in", "bandhanbank.com"]
+
+[brand.aubank]
+name = "AU Small Finance Bank"
+official = ["au.bank.in", "aubank.in"]
+typos = false
+
+# --- India: payments, loans, investing ----------------------------------------------------------
+[brand.npci]
+name = "NPCI"
+topic = true
+official = ["npci.org.in"]
+
+[brand.bhimupi]
+name = "BHIM UPI"
+official = ["bhimupi.org.in", "npci.org.in"]
+
+[brand.bhim]
+name = "BHIM UPI"
+generic = true
+official = ["bhimupi.org.in"]
 
 [brand.paytm]
 name = "Paytm"
-official = ["paytm.com", "paytm.in", "paytmbank.com"]
+official = ["paytm.com", "paytm.in", "paytm.me", "p-y.tm", "paytmbank.com"]
+
+[brand.phonepe]
+name = "PhonePe"
+tokens = ["phonepe", "phonepay"]
+official = ["phonepe.com", "phon.pe"]
+
+[brand.mobikwik]
+name = "MobiKwik"
+official = ["mobikwik.com"]
+
+[brand.freecharge]
+name = "Freecharge"
+official = ["freecharge.in"]
+
+[brand.razorpay]
+name = "Razorpay"
+official = ["razorpay.com", "rzp.io"]
+
+[brand.bajajfinserv]
+name = "Bajaj Finserv"
+tokens = ["bajajfinserv", "bajajfinance"]
+official = ["bajajfinserv.in", "bajajfinservmarkets.in", "bajajfinservhealth.in", "bajajfinservsecurities.in"]
+
+[brand.muthootfinance]
+name = "Muthoot Finance"
+official = ["muthootfinance.com"]
+
+[brand.cibil]
+name = "CIBIL"
+topic = true
+tokens = ["cibil", "cibilscore"]
+official = ["cibil.com"]
+
+[brand.policybazaar]
+name = "Policybazaar"
+official = ["policybazaar.com", "policybazaar.ae"]
+
+[brand.paisabazaar]
+name = "Paisabazaar"
+official = ["paisabazaar.com"]
+
+[brand.zerodha]
+name = "Zerodha"
+official = ["zerodha.com", "zerodha.net"]
+not_typos = ["zerocha"]
+
+[brand.groww]
+name = "Groww"
+official = ["groww.in"]
+
+[brand.upstox]
+name = "Upstox"
+official = ["upstox.com"]
+
+[brand.angelone]
+name = "Angel One"
+generic = true
+tokens = ["angelone", "angelbroking"]
+official = ["angelone.in", "angelbroking.com"]
+
+[brand.nseindia]
+name = "National Stock Exchange"
+official = ["nseindia.com", "nseindia.in"]
+not_typos = ["cseindia"]
+
+[brand.bseindia]
+name = "Bombay Stock Exchange"
+official = ["bseindia.com"]
+not_typos = ["cseindia"]
+
+[brand.coindcx]
+name = "CoinDCX"
+official = ["coindcx.com"]
+
+[brand.wazirx]
+name = "WazirX"
+official = ["wazirx.com"]
+
+[brand.coinswitch]
+name = "CoinSwitch"
+official = ["coinswitch.co"]
+
+# --- India: phone, electricity, gas -------------------------------------------------------------
+[brand.airtel]
+name = "Airtel"
+official = ["airtel.in", "airtel.com", "airtel.africa"]
 
 [brand.jio]
 name = "Jio"
-official = ["jio.com"]
+tokens = ["jio", "jiomart", "myjio"]
+official = ["jio.com", "jiomart.com"]
+not_typos = ["iomart", "biomart"]
 
-[brand.irctc]
-name = "IRCTC"
-official = ["irctc.co.in", "irctctourism.com"]
+[brand.hotstar]
+name = "JioHotstar"
+tokens = ["hotstar", "jiohotstar", "jiocinema"]
+official = ["hotstar.com", "jiohotstar.com", "jiocinema.com", "hotstarext.com"]
+not_typos = ["hoststar"]
+
+[brand.vodafoneidea]
+name = "Vi (Vodafone Idea)"
+official = ["myvi.in", "vodafoneidea.com"]
+
+[brand.bsnl]
+name = "BSNL"
+official = ["bsnl.co.in", "bsnl.in"]
+
+[brand.tatapower]
+name = "Tata Power"
+official = ["tatapower.com", "tatapower-ddl.com", "tatapowersolar.com"]
+
+[brand.adanielectricity]
+name = "Adani Electricity"
+official = ["adanielectricity.com"]
+
+[brand.bses]
+name = "BSES Delhi"
+tokens = ["bses", "bsesdelhi"]
+official = ["bsesdelhi.com"]
+
+[brand.mahadiscom]
+name = "Mahavitaran (MSEDCL)"
+tokens = ["mahadiscom", "msedcl", "mahavitaran"]
+official = ["mahadiscom.in"]
+
+[brand.bescom]
+name = "BESCOM"
+official = ["bescom.co.in"]
+typos = false
+
+[brand.uppcl]
+name = "UPPCL"
+official = ["uppcl.org", "upenergy.in"]
+
+[brand.tneb]
+name = "Tamil Nadu electricity board"
+tokens = ["tneb", "tnebnet", "tangedco", "tnpdcl"]
+official = ["tnpdcl.org", "tangedco.org", "tnebnet.org", "tnebltd.org"]
+
+[brand.pspcl]
+name = "PSPCL"
+official = ["pspcl.in"]
+
+[brand.kseb]
+name = "KSEB"
+official = ["kseb.in"]
+
+[brand.wbsedcl]
+name = "WBSEDCL"
+official = ["wbsedcl.in"]
+
+[brand.indane]
+name = "IndianOil (Indane)"
+tokens = ["indane", "indanegas", "indianoil"]
+official = ["iocl.com", "indianoil.in", "indianoil.co.in"]
+
+[brand.hpgas]
+name = "Hindustan Petroleum (HP Gas)"
+tokens = ["hpgas", "myhpgas"]
+official = ["myhpgas.in", "hpgas.com", "hindustanpetroleum.com"]
+
+[brand.bharatgas]
+name = "Bharat Petroleum (Bharat Gas)"
+tokens = ["bharatgas", "ebharatgas"]
+official = ["ebharatgas.com", "bharatpetroleum.in"]
+
+# --- India: shopping, travel, deliveries ----------------------------------------------------------
+[brand.flipkart]
+name = "Flipkart"
+official = ["flipkart.com", "fkrt.it"]
 
 [brand.zomato]
 name = "Zomato"
 official = ["zomato.com"]
 not_typos = ["tomato"]
+
+[brand.blinkit]
+name = "Blinkit"
+official = ["blinkit.com"]
+not_typos = ["blinkist"]
+
+[brand.bigbasket]
+name = "BigBasket"
+official = ["bigbasket.com"]
+
+[brand.zeptonow]
+name = "Zepto"
+official = ["zepto.com", "zeptonow.com"]
+
+[brand.zepto]
+name = "Zepto"
+generic = true
+official = ["zepto.com"]
+
+[brand.dmart]
+name = "DMart"
+generic = true
+official = ["dmart.in", "dmartindia.com"]
+
+[brand.tataneu]
+name = "Tata Neu"
+official = ["tataneu.com", "tatadigital.com"]
+
+[brand.tatacliq]
+name = "Tata CLiQ"
+official = ["tatacliq.com"]
+
+[brand.reliancedigital]
+name = "Reliance Digital"
+official = ["reliancedigital.in"]
+
+[brand.bookmyshow]
+name = "BookMyShow"
+official = ["bookmyshow.com"]
+
+[brand.makemytrip]
+name = "MakeMyTrip"
+official = ["makemytrip.com"]
+
+[brand.goibibo]
+name = "Goibibo"
+official = ["goibibo.com"]
+
+[brand.redbus]
+name = "redBus"
+official = ["redbus.in", "redbus.com", "redbus.co", "redbus.id", "redbus.my", "redbus.pe", "redbus.sg"]
+
+[brand.irctc]
+name = "IRCTC"
+official = ["irctc.co.in", "irctctourism.com"]
+
+[brand.naukri]
+name = "Naukri.com"
+generic = true
+official = ["naukri.com"]
+
+[brand.goindigo]
+name = "IndiGo"
+official = ["goindigo.in"]
+
+[brand.airindia]
+name = "Air India"
+official = ["airindia.com", "airindia.in", "airindiaexpress.com", "airindiaexpress.in"]
+
+[brand.oyorooms]
+name = "OYO"
+official = ["oyorooms.com"]
+
+[brand.olacabs]
+name = "Ola"
+tokens = ["olacabs", "olaelectric"]
+official = ["olacabs.com", "olaelectric.com"]
+
+[brand.olx]
+name = "OLX"
+official = ["olx.in", "olx.com"]
+
+[brand.quikr]
+name = "Quikr"
+official = ["quikr.com"]
+
+[brand.bluedart]
+name = "Blue Dart"
+official = ["bluedart.com"]
+
+[brand.delhivery]
+name = "Delhivery"
+official = ["delhivery.com"]
+
+[brand.dtdc]
+name = "DTDC"
+official = ["dtdc.com", "dtdc.in"]
+
+[brand.ekartlogistics]
+name = "Ekart"
+official = ["ekartlogistics.com", "ekartlogistics.in"]
+
+[brand.ekart]
+name = "Ekart"
+generic = true
+official = ["ekartlogistics.com"]
+
+[brand.xpressbees]
+name = "XpressBees"
+official = ["xpressbees.com"]
+
+[brand.shiprocket]
+name = "Shiprocket"
+official = ["shiprocket.in", "shiprocket.co"]
+
+[brand.truecaller]
+name = "Truecaller"
+official = ["truecaller.com", "truecallerstatic.com"]
 
 # --- Global technology ----------------------------------------------------------------------
 [brand.google]
@@ -63,8 +584,13 @@ name = "Google"
 official = [
   "google.com", "google.co.in", "google.co.uk", "google.de", "google.fr", "google.it", "google.es",
   "google.ca", "google.com.au", "google.com.br", "google.co.jp", "google.dev", "withgoogle.com",
-  "googleapis.com", "g.co", "goo.gl",
+  "googleapis.com", "g.co", "goo.gl", "forms.gle", "g.page",
 ]
+
+[brand.gpay]
+name = "Google Pay"
+tokens = ["gpay", "googlepay"]
+official = ["google.com"]
 
 [brand.gmail]
 name = "Gmail"
@@ -80,6 +606,7 @@ tokens = ["microsoft", "office365", "microsoftonline", "hotmail", "onedrive", "s
 official = [
   "microsoft.com", "live.com", "outlook.com", "office.com", "office365.com", "microsoftonline.com",
   "microsoft365.com", "hotmail.com", "onedrive.com", "sharepoint.com", "windows.com", "bing.com", "msn.com", "azure.com",
+  "aka.ms", "1drv.ms", "msft.it",
 ]
 
 [brand.outlook]
@@ -104,6 +631,7 @@ on_error_pages = true
 [brand.icloud]
 name = "iCloud"
 typos = false
+inside = false
 official = ["icloud.com"]
 
 [brand.amazon]
@@ -111,17 +639,20 @@ name = "Amazon"
 official = [
   "amazon.com", "amazon.in", "amazon.co.uk", "amazon.de", "amazon.fr", "amazon.it", "amazon.es",
   "amazon.ca", "amazon.com.au", "amazon.co.jp", "amazon.com.br", "amazon.com.mx", "amazon.ae",
-  "amazon.sg", "amazon.nl", "amazon.jobs", "amzn.to", "amzn.in", "primevideo.com",
+  "amazon.sg", "amazon.nl", "amazon.jobs", "amzn.to", "amzn.in", "amzn.eu", "a.co", "primevideo.com",
 ]
 
 [brand.facebook]
 name = "Facebook"
-official = ["facebook.com", "fb.com", "fb.me", "messenger.com", "meta.com"]
-page_names = ["meta for business", "meta verified", "meta business", "meta business support"]
+official = ["facebook.com", "fb.com", "fb.me", "fb.watch", "m.me", "messenger.com", "meta.com"]
+page_names = [
+  "meta business", "meta for business", "meta verified", "meta privacy center", "meta support", "meta | privacy",
+  "meta | community", "meta | business", "meta | support", "meta | help", "meta | account", "meta | copyright",
+]
 
 [brand.instagram]
 name = "Instagram"
-official = ["instagram.com", "ig.me"]
+official = ["instagram.com", "instagr.am", "ig.me"]
 
 [brand.whatsapp]
 name = "WhatsApp"
@@ -164,6 +695,15 @@ official = ["wordpress.com", "wordpress.org"]
 name = "Wikipedia"
 official = ["wikipedia.org", "wikimedia.org"]
 
+[brand.spotify]
+name = "Spotify"
+official = ["spotify.com", "spotify.link"]
+
+[brand.pinterest]
+name = "Pinterest"
+official = ["pinterest.com", "pin.it"]
+not_typos = ["interest"]
+
 [brand.reddit]
 name = "Reddit"
 official = ["reddit.com", "redd.it", "reddithelp.com"]
@@ -176,17 +716,23 @@ official = ["yahoo.com", "yahoo.co.jp"]
 [brand.openai]
 name = "OpenAI"
 tokens = ["openai", "chatgpt"]
-official = ["openai.com", "chatgpt.com"]
+official = ["openai.com", "chatgpt.com", "chatgpt.site"]
 not_typos = ["openair"]
 
 [brand.twitch]
 name = "Twitch"
 official = ["twitch.tv"]
-not_typos = ["switch", "twitchy"]
+not_typos = ["switch", "twitchy", "slowtwitch"]
+
+[brand.tiktok]
+name = "TikTok"
+official = [
+  "tiktok.com", "tiktokv.com", "tiktokv.us", "tiktokv.eu", "tiktokw.us", "tiktokw.eu", "tiktokv-row.com", "tiktokcdn.com",
+]
 
 [brand.telegram]
 name = "Telegram"
-official = ["telegram.org", "telegram.me", "telegra.ph"]
+official = ["telegram.org", "telegram.me", "t.me"]
 not_typos = ["telegraf"]
 
 [brand.claude]
@@ -202,7 +748,7 @@ official = ["zoom.us", "zoom.com"]
 [brand.signal]
 name = "Signal"
 generic = true
-official = ["signal.org"]
+official = ["signal.org", "signal.me", "signal.group"]
 
 [brand.discord]
 name = "Discord"
@@ -217,7 +763,7 @@ official = ["oracle.com"]
 [brand.adobe]
 name = "Adobe"
 generic = true
-official = ["adobe.com"]
+official = ["adobe.com", "adobelogin.com"]
 
 [brand.uber]
 name = "Uber"
@@ -268,12 +814,12 @@ official = ["schwab.com"]
 [brand.intuit]
 name = "Intuit"
 official = ["intuit.com"]
-not_typos = ["inuit"]
+not_typos = ["inuit", "intuition", "intuitive"]
 
 [brand.revolut]
 name = "Revolut"
 official = ["revolut.com"]
-not_typos = ["revolt"]
+not_typos = ["revolt", "revolution"]
 
 [brand.binance]
 name = "Binance"
@@ -299,6 +845,31 @@ official = ["kraken.com"]
 name = "Ledger"
 generic = true
 official = ["ledger.com"]
+
+[brand.gemini]
+name = "Gemini"
+generic = true
+official = ["gemini.com", "google.com"]
+
+[brand.uphold]
+name = "Uphold"
+generic = true
+official = ["uphold.com"]
+
+[brand.exodus]
+name = "Exodus"
+generic = true
+official = ["exodus.com"]
+
+[brand.phantom]
+name = "Phantom"
+generic = true
+official = ["phantom.com", "phantom.app"]
+
+[brand.robinhood]
+name = "Robinhood"
+generic = true
+official = ["robinhood.com"]
 
 # --- Deliveries -----------------------------------------------------------------------------
 [brand.ups]
@@ -330,6 +901,11 @@ official = ["itau.com.br"]
 name = "Scotiabank"
 official = ["scotiabank.com"]
 
+[brand.citibank]
+name = "Citibank"
+official = ["citibank.com", "citi.com"]
+not_typos = ["citicbank"]
+
 [brand.shopee]
 name = "Shopee"
 official = ["shopee.com", "shopee.co.id", "shopee.sg", "shopee.com.my", "shopee.vn", "shopee.ph", "shopee.co.th", "shopee.com.br"]
@@ -345,6 +921,7 @@ official = ["uniswap.org"]
 [brand.opensea]
 name = "OpenSea"
 official = ["opensea.io"]
+not_typos = ["openseamap"]
 
 [brand.trustwallet]
 name = "Trust Wallet"
@@ -371,6 +948,10 @@ official = ["disneyplus.com"]
 [brand.xfinity]
 name = "Xfinity"
 official = ["xfinity.com"]
+
+[brand.att]
+name = "AT&T"
+official = ["att.com", "att.net"]
 
 [brand.dpd]
 name = "DPD"

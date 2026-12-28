@@ -2,9 +2,9 @@
 
 **Live demo:** https://phishnet-jbfz.onrender.com
 
-Paste any URL to see its risk score, where it really goes, and why it looks safe or suspicious.
+Paste any URL to see its risk score, where it really goes, and which warning signs it has.
 
-PhishNet is a public phishing-link inspection web app. Paste any URL to inspect its domain anatomy, DNS/RDAP registration age, TLS certificate, and HTML structure without executing untrusted JavaScript, then combine those signals with public scam lists and a machine-learning model to produce a probabilistic risk score (0–100) and plain-English findings.
+PhishNet is a public phishing-link inspection web app. Paste any URL to inspect its domain anatomy, DNS/RDAP registration age, TLS certificate, and HTML structure without executing untrusted JavaScript, then combine those signals with public scam lists and a machine-learning model to produce a probabilistic risk score (0–100) and findings in plain words. The website is in English and Hindi.
 
 > PhishNet provides **probabilistic risk estimates**, not guarantees. It cannot prove that a website is safe or that it is a scam.
 
@@ -14,6 +14,7 @@ PhishNet is a public phishing-link inspection web app. Paste any URL to inspect 
 
 - `phishnet-backend/` — Python FastAPI API (also serves the built `dist/` React frontend)
 - `src/`, `index.html`, `vite.config.js`, `package.json` — React 19 + Vite + `react-router-dom` frontend
+- `src/text/` — every text of the website, one file per language
 - `dist/` — Production frontend build (committed so the backend can serve it directly)
 
 ---
@@ -44,6 +45,8 @@ Vite proxies `/api/*` requests to `http://127.0.0.1:8000`. To build the static b
 ### 3. Tests
 
 ```bash
+npm test          # both languages have the same texts
+
 cd phishnet-backend
 pip install -r requirements-dev.txt
 pytest            # fast tests, no internet needed
@@ -68,7 +71,7 @@ uvicorn app.main:app --port 8000 --env-file .env
 | Variable | Default | Description |
 | --- | --- | --- |
 | `CLIENT_IP_HEADER` | `true-client-ip` on Render, otherwise empty | Header the host sets to the visitor's real IP, used for rate limiting. Never use `X-Forwarded-For`: callers can fake it. |
-| `PHISHNET_API_KEYS` | *(empty)* | Comma-separated API keys for Pro bulk scanning (`/api/bulk`, `/api/pro/check`). |
+| `PHISHNET_API_KEYS` | *(empty)* | Comma-separated API keys for Pro bulk scanning (`/api/bulk`, `/api/pro/check`, and the `/bulk` page, which is not in the menu because it needs a key). |
 | `SITE_URL` | *(empty)* | Public base URL (used for `robots.txt`, `sitemap.xml`, and `__SITE_URL__` in `index.html`). |
 | `FREE_SCANS_PER_MINUTE` | `8` | Sliding-window per-IP rate limit on `POST /api/scan`. |
 | `BULK_MAX_URLS` | `50` | Maximum number of URLs allowed in a single `POST /api/bulk` request. |
@@ -91,13 +94,21 @@ uvicorn app.main:app --port 8000 --env-file .env
 
 ---
 
+## Languages
+
+All texts are in `src/text/en.js` and `src/text/hi.js`. Change both together: `npm test`, which also runs on GitHub, fails when one of them misses an entry.
+
+The website opens in the language the visitor chose before, or else the one in a shared link (`?lang=hi`), or else the browser's. If the API refuses a link, its answer has a `code`, and the website shows its own text for it.
+
+---
+
 ## How Scoring Works
 
 1. **Scam lists**: Links reported to [OpenPhish](https://openphish.com/) or [phishunt](https://phishunt.io/) score `100`. The lists refresh hourly in memory.
-2. **URL & brand checks**: Look-alike and misspelled brand names, look-alike letters from other alphabets, raw IP addresses, shorteners, risky endings and free hosting. Brands and the domains they own are in `phishnet-backend/data/brands.toml`.
-3. **Network checks**: DNS, TLS certificate, domain age (RDAP) and an SSRF-safe page fetch run in parallel within about 10 seconds. JavaScript is never run. Pages are checked for a brand's name on someone else's site, and password, OTP or card fields. Redirects written into the page are followed.
+2. **URL & brand checks**: Look-alike and misspelled brand names, brand names joined to words such as `kyc`, look-alike letters from other alphabets, raw IP addresses, shorteners, risky endings and free hosting. Brands and the domains they own are in `phishnet-backend/data/brands.toml`, their other real websites in `brand_country_sites.txt`, look-alike letters in `lookalike_letters.txt` and other popular websites in `popular_sites.txt` next to it. Endings that only verified owners can get (`.gov.in`, `.bank.in`) are never treated as copies.
+3. **Network checks**: DNS, TLS certificate, domain age (RDAP) and an SSRF-safe page fetch run in parallel within about 10 seconds. JavaScript is never run. Pages are checked for a brand's name on someone else's site, password, OTP or card fields, and Android app downloads. Redirects written into the page are followed; a page that sends the check away to a search engine is hiding something. A certificate that browsers would warn about is a warning sign, but the page is still read.
 4. **Model**: One gradient-boosting model estimates the phishing probability from 15 features. Anything not measured is passed as missing, never guessed.
-5. **Risk score (0-100)**: `100 x probability + rule points` (rules add at most 60). Without at least one real warning sign the model counts for at most 25. Official brand sites are capped at 6, except pages where anyone can publish (such as `sites.google.com`). If a link leads to a different site, the destination is scored too and the higher risk wins; a shortened link takes the score of where it leads, and is not called safe if it does not show where. Verdicts: `Looks safe` (0-29), `Suspicious` (30-59), `Likely phishing` (60-100), or `Could not reach this site`.
+5. **Risk score (0-100)**: `100 x probability + rule points` (rules add at most 60). Without at least one real warning sign the model counts for at most 25. Official brand sites are capped at 6, except pages where anyone can publish (such as `sites.google.com`). If a link leads to a different site, the destination is scored too and the higher risk wins; a shortened link takes the score of where it leads. Verdicts: `No strong warning signs` (0-29), `Suspicious` (30-59), `Likely phishing` (60-100). Below 30, the verdict is `Could not check this site` if nobody saw the page: it did not open, showed an error, was empty without JavaScript, was shut down, or a shortened link did not show where it leads. The website says "Looks safe" only for sites on PhishNet's own list.
 
 ### Label Convention
 
@@ -129,7 +140,8 @@ The model file is stored with `skops` instead of pickle, and the app refuses to 
 
 ## Known Limitations
 
-- **New scams**: A scam that is not on a list yet, copies a brand PhishNet does not know and sits on an older domain can still look safe.
+- **New scams**: A scam that is not on a list yet, copies a brand PhishNet does not know and sits on an older domain can still get `No strong warning signs`. So can a real website that was hacked.
+- **Websites that need JavaScript or block robots**: PhishNet cannot see them, so it says it could not check them, unless the address itself is a warning sign, or the site is on its own list or has a verified ending.
 - **New legitimate sites**: Newly registered domains or newly issued TLS certificates may score as `Suspicious` because attackers frequently use fresh infrastructure.
 - **Saved scans on free hosting**: Without `DATABASE_URL`, history and `/r/:id` reports are lost whenever a free host restarts. If the database is unreachable or its free monthly hours run out, scanning still works but new results are not saved; `/api/health` then shows `"saving": "failing"`.
 

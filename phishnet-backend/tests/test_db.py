@@ -24,7 +24,7 @@ def report(scan_id: str, days_old: float = 0, **extra) -> dict:
         "url": f"https://{scan_id}.com/",
         "domain": f"{scan_id}.com",
         "risk": 12,
-        "verdict": {"id": "safe", "label": "Looks safe"},
+        "verdict": {"id": "safe", "label": "No strong warning signs"},
         "created_at": created.isoformat(),
         **extra,
     }

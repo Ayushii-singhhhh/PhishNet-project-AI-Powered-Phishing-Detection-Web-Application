@@ -161,9 +161,28 @@ textarea {
   background: var(--cobalt-bg);
 }
 
+.header-inner .nav {
+  margin-left: auto;
+}
+
+.language-btn {
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: none;
+  font-size: 0.94rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.language-btn:hover {
+  border-color: var(--cobalt);
+}
+
 /* Bottom menu, phones only */
-.tab-bar,
-.phone-only {
+.tab-bar {
   display: none;
 }
 
@@ -804,9 +823,14 @@ h3 {
 }
 
 .pair {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
+  flex-wrap: wrap;
   gap: 10px;
+}
+
+/* Side by side, or below each other when the words need more room. */
+.pair .btn {
+  flex: 1 1 calc(50% - 5px);
 }
 
 .todo + .pair {
@@ -1660,8 +1684,8 @@ h3 {
     display: none;
   }
 
-  .phone-only {
-    display: inline;
+  .language-btn {
+    min-height: 44px;
   }
 
   .footer-links a {
@@ -1812,6 +1836,27 @@ h3 {
   .hero .chips {
     animation: none;
   }
+}
+
+/* Hindi letters hang from a line that must not break, and have marks above and below it. */
+:lang(hi) {
+  letter-spacing: 0 !important;
+}
+
+:lang(hi) :is(h1, h2, h3) {
+  line-height: 1.35;
+}
+
+:lang(hi) .hero h1 {
+  max-width: 20ch;
+  padding-top: 0.2em; /* keeps the marks above the letters inside the gradient */
+  font-size: clamp(2.1rem, 5.4vw, 4.2rem);
+  line-height: 1.3;
+  text-wrap: balance;
+}
+
+:lang(hi) .seg-cap {
+  font-size: 0.8rem;
 }
 
 @media print {

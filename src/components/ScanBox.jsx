@@ -1,20 +1,16 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { t } from "../lib/language.js";
 import Anatomy from "./Anatomy.jsx";
+import ErrorBanner from "./ErrorBanner.jsx";
 import Icon from "./Icon.jsx";
 
-const EXAMPLES = [
-  { label: "A real address", url: "https://www.paypal.com/signin" },
-  {
-    label: "A look-alike",
-    url: "https://paypal.com.account-verify.top/login",
-  },
-  {
-    label: "A bank scam style",
-    url: "http://sbi-kyc-update.xyz/netbanking",
-  },
-];
+const EXAMPLES = {
+  real: "https://www.paypal.com/signin",
+  lookalike: "https://paypal.com.account-verify.top/login",
+  bank: "http://sbi-kyc-update.xyz/netbanking",
+};
 
 // People often copy a whole SMS, not just the link in it.
 function findLink(text) {
@@ -22,7 +18,7 @@ function findLink(text) {
   return link ? link[0].replace(/[.,;!?)"']+$/, "") : text.trim();
 }
 
-export default function ScanBox({ initial = "", problem = "" }) {
+export default function ScanBox({ initial = "", problem = null }) {
   const [url, setUrl] = useState(initial);
   const [error, setError] = useState(problem);
   const navigate = useNavigate();
@@ -31,20 +27,20 @@ export default function ScanBox({ initial = "", problem = "" }) {
   function check(link) {
     const trimmed = link.trim();
     if (!trimmed) {
-      setError("Please paste a website address to check.");
+      setError({ code: "empty" });
       return;
     }
     navigate("/check", { state: { url: trimmed } });
   }
 
   async function handlePaste() {
-    setError("");
+    setError(null);
     try {
       const link = findLink(await navigator.clipboard.readText());
       setUrl(link);
-      if (!link) setError("There is nothing to paste. Copy the link first.");
+      if (!link) setError({ code: "nothing_to_paste" });
     } catch {
-      setError("Your browser blocked pasting. Press and hold in the box, then tap Paste.");
+      setError({ code: "paste_blocked" });
       inputRef.current?.focus();
     }
   }
@@ -58,7 +54,7 @@ export default function ScanBox({ initial = "", problem = "" }) {
     <div className="scan-box">
       <form className="scan-form" onSubmit={handleSubmit} noValidate>
         <label htmlFor="scan-url-input" className="sr">
-          Website address to check
+          {t.box.label}
         </label>
         <div className="url-field">
           <input
@@ -70,43 +66,34 @@ export default function ScanBox({ initial = "", problem = "" }) {
             autoCapitalize="none"
             spellCheck={false}
             autoComplete="off"
-            placeholder="Paste a link, for example https://example.com/login"
+            placeholder={t.box.placeholder}
             value={url}
             onChange={(e) => {
               setUrl(e.target.value);
-              if (error) setError("");
+              if (error) setError(null);
             }}
           />
           {!url && navigator.clipboard?.readText && (
             <button type="button" className="paste-btn" onClick={handlePaste}>
-              <Icon name="paste" size={18} /> Paste
+              <Icon name="paste" size={18} /> {t.box.paste}
             </button>
           )}
         </div>
         <button type="submit" className="btn btn-primary">
-          Check link
+          {t.box.check}
         </button>
       </form>
 
       {url.trim() && <Anatomy value={url} />}
 
-      {error && (
-        <div className="error-banner" role="alert">
-          {error}
-        </div>
-      )}
+      <ErrorBanner error={error} />
 
       {!url.trim() && (
         <div className="chips">
-          <span className="chips-label">Try an example:</span>
-          {EXAMPLES.map((ex) => (
-            <button
-              key={ex.url}
-              type="button"
-              className="chip"
-              onClick={() => check(ex.url)}
-            >
-              {ex.label}
+          <span className="chips-label">{t.box.tryExample}</span>
+          {Object.entries(EXAMPLES).map(([name, link]) => (
+            <button key={name} type="button" className="chip" onClick={() => check(link)}>
+              {t.box.examples[name]}
             </button>
           ))}
         </div>
