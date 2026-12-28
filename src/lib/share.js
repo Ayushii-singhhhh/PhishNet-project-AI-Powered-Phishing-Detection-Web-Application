@@ -1,5 +1,5 @@
 import { language, t } from "./language.js";
-import { judgedSite, summary } from "./plain.js";
+import { summary } from "./plain.js";
 
 // WhatsApp turns anything like "site.top" into a link people can tap, so break it up.
 export function unlink(text) {
@@ -19,11 +19,7 @@ function shortAddress(url) {
 
 export function shareText(report) {
   const { share } = t.verdicts[report.verdict?.id] || t.verdicts.unreachable;
-  return share(
-    unlink(shortAddress(report.url)),
-    unlink(summary(report)),
-    unlink(judgedSite(report))
-  );
+  return share(unlink(shortAddress(report.url)), unlink(summary(report)));
 }
 
 export function whatsappLink(report) {

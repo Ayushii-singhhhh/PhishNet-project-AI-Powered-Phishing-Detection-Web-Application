@@ -26,6 +26,15 @@ def check(url: str) -> dict | None:
         "chase-creek-farm.com", "tomato.com", "finance.com", "switch.com", "pcloud.com",
         "revolt.tv", "wikimedia.org", "example.com/pineapple-recipe", "ebay.nl", "google.nl",
         "modern-learning.com", "savvy.com",
+        "ecobank.com", "axosbank.com", "southindianbank.com", "blinkist.com", "iomart.com",
+        "revolutionrace.de", "intuitivemachines.com", "dedicloud.co.uk", "sarkarinaukri.com",
+        "aadharhousing.com", "axis-security.com", "target.com", "h1cloud.net", "75team.com",
+        # Short links and chat links that belong to the brand
+        "incometax.gov.eg", "interest.co.nz", "vinted.it", "hsbc.co.in",
+        "t.me/news", "m.me/shop", "pin.it/abc", "spotify.link/abc", "amzn.eu/d/x", "paytm.me/x",
+        # Articles, not copies
+        "news.com/paypal-outage-hits-users", "news.com/how-to-get-a-fastag",
+        "blog.com/tag/instagram-reels", "news.com/tech/openai-raises-money",
         # Real sites with a Russian, a Japanese and an accented name
         "xn--d1acpjx3f.xn--p1ai", "xn--pckua2a7gp15o89zb.com", "xn--mnchen-3ya.de",
     ],
@@ -58,10 +67,29 @@ def test_real_sites_are_not_flagged(url: str) -> None:
         ("facebooklogin21.blogspot.com", "Facebook"),
         ("facebookloginreview.blogspot.com", "Facebook"),
         ("rnicrosoft.com", "Microsoft"),
+        ("kuc0inlgin5.gitbook.io", "KuCoin"),
+        ("goog1e3261.com", "Google"),
         ("vvhatsapp-login.com", "WhatsApp"),
         ("xn--pypal-4ve.com", "PayPal"),  # Cyrillic a
         ("xn--80ak6aa92e.com", "Apple"),  # only Cyrillic letters
         ("xn--80ak6aa92e.com.id-check.top", "Apple"),
+        ("sbi-kyc.in.net", "State Bank of India"),  # in.net sells names like a platform
+        ("statebankofindia-kyc.com", "State Bank of India"),
+        ("sbirewardz.in", "State Bank of India"),
+        ("kotak-kyc.com", "Kotak Mahindra Bank"),
+        ("unionbank-kyc.com", "Union Bank of India"),
+        ("epfo-kyc.in", "EPFO"),
+        ("aadhar-kyc.com", "Aadhaar"),
+        ("pan-aadhaar-kyc.com", "PAN card service"),
+        ("incometax-refund.com", "Income Tax Department"),
+        ("echallan-pay.com", "Parivahan (e-Challan)"),
+        ("fastag-kyc.com", "FASTag"),
+        ("pmkisan-kyc.in", "PM-Kisan"),
+        ("indiapost-tracking.com", "India Post"),
+        ("airtel-kyc.com", "Airtel"),
+        ("jio-recharge-offer.com", "Jio"),
+        ("uppcl-bill.in", "UPPCL"),
+        ("bluedart-tracking.com", "Blue Dart"),
     ],
 )
 def test_lookalikes_are_flagged(url: str, brand: str) -> None:
@@ -94,8 +122,9 @@ def test_broken_punycode_is_harmless(label: str) -> None:
     assert check(f"{label}.com") is None
 
 
-def test_typosquat_is_flagged() -> None:
-    hit = check("gooogle.com")
+@pytest.mark.parametrize("url", ["gooogle.com", "microsofth.com", "flipkrt.com"])
+def test_typosquat_is_flagged(url: str) -> None:
+    hit = check(url)
     assert hit is not None and hit["kind"] == "typosquat"
 
 
@@ -104,8 +133,12 @@ def test_same_name_on_ordinary_suffix_is_a_weak_signal() -> None:
     assert hit is not None and hit["kind"] == "same-name"
 
 
-def test_brand_in_path_is_a_weak_signal() -> None:
-    hit = check("example.com/paypal/login")
+@pytest.mark.parametrize(
+    "url",
+    ["example.com/paypal/login", "example.com/paypal-login", "sites.google.com/view/my-paypal-page"],
+)
+def test_brand_in_path_is_a_weak_signal(url: str) -> None:
+    hit = check(url)
     assert hit is not None and hit["kind"] == "path"
 
 
@@ -127,6 +160,9 @@ def test_indian_bank_domains_split_correctly(host: str, registrable: str) -> Non
         ("evil.github.io", True), ("sites.google.com", True), ("docs.google.com", True),
         ("evil.blogspot.com", True), ("github.io", False), ("www.wordpress.com", False),
         ("www.google.com", False), ("notgithub.io", False),
+        ("evil.in.net", True), ("evil.appspot.com", True), ("evil.chatgpt.site", True),
+        ("evil.weebly.com", True), ("telegra.ph", True), ("chatgpt.site", False),
+        ("www.service.gov.uk", False), ("fonts.googleapis.com", False),
     ],
 )
 def test_shared_hosts(host: str, shared: bool) -> None:
@@ -146,6 +182,25 @@ def test_shared_hosts(host: str, shared: bool) -> None:
 )
 def test_redirector_targets(url: str, target: str | None) -> None:
     assert knowledge.redirector_target(url) == target
+
+
+@pytest.mark.parametrize(
+    ("domain", "owner"),
+    [
+        ("google.com", "Google"), ("incometax.gov.in", "Income Tax Department"),
+        ("npci.org.in", "NPCI"), ("outlook.com", "Microsoft"), ("usps.com", "USPS"),
+        ("karnataka.gov.in", None), ("bbc.com", None),
+    ],
+)  # fmt: skip
+def test_shared_address_is_named_after_its_owner(domain: str, owner: str | None) -> None:
+    assert knowledge.official_name(domain) == owner
+
+
+def test_lists_of_real_sites_name_whole_sites_that_nobody_else_can_publish_on() -> None:
+    for domain in knowledge.CURATED | knowledge.COUNTRY_SITES | knowledge.POPULAR:
+        assert features.split_domain(domain)[1] == domain
+    for domain in knowledge.COUNTRY_SITES | knowledge.POPULAR:
+        assert not knowledge.is_shared_host(f"evil.{domain}"), domain
 
 
 def test_brand_inside_an_invented_name_is_a_medium_signal() -> None:
@@ -189,3 +244,46 @@ def test_page_that_only_mentions_a_brand(title: str) -> None:
 
 def test_a_brands_own_page_is_not_a_false_claim() -> None:
     assert claims("PayPal Login", "www.paypal.com", sensitive=True) is None
+
+
+@pytest.mark.parametrize(
+    ("title", "host", "sensitive", "established", "brand"),
+    [
+        ("Facebook", "new-site.com", False, False, "Facebook"),
+        ("Dropbox - Sign In", "new-site.com", False, True, "Dropbox"),
+        ("Microsoft Sharepoint", "old-site.com", False, True, "Microsoft"),
+        ("State Bank of India | Login", "new-site.com", True, False, "State Bank of India"),
+        ("Trust wallet", "new-site.com", False, False, "Trust Wallet"),
+        ("Meta | Privacy Center", "abc.pages.dev", False, False, "Facebook"),
+        ("\u0193emini \U0001f48e Login", "abc.gitbook.io", False, False, "Gemini"),  # a fancy G
+        ("\u029f\u1d07\u1d05\u0262\u1d07\u0280 login", "abc.gitbook.io", False, False, "Ledger"),
+        ("PayPa1 Login", "new-site.com", False, False, "PayPal"),
+        ("Aadhaar Card Status", "new-site.com", True, False, "Aadhaar"),
+        # What real pages are called
+        ("OpenAI: new office opened", "news.com", False, True, None),
+        ("How to close a PayPal account", "blog.com", False, False, None),
+        ("HDFC Credit Card", "compare-cards.in", False, False, None),
+        ("Aadhaar Card Status", "help-centre.in", False, False, None),
+        ("Gemini - a horoscope", "stars.com", False, False, None),
+        ("Yes, we bank on trust", "blog.com", True, False, None),
+        ("Facebook", "www.facebook.com", True, False, None),
+    ],
+)
+def test_page_titles(
+    title: str, host: str, sensitive: bool, established: bool, brand: str | None
+) -> None:
+    registrable = features.split_domain(host)[1]
+    found = knowledge.page_brand((title,), host, registrable, sensitive, established)
+    assert (found.name if found else None) == brand
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://www.google.com/", True), ("https://google.co.in", True),
+        ("https://www.bing.com/?a=1", True), ("https://www.google.com/maps", False),
+        ("https://google.top/", False), ("https://example.com/", False),
+    ],
+)
+def test_search_pages(url: str, expected: bool) -> None:
+    assert knowledge.is_search_page(url) is expected

@@ -188,7 +188,7 @@ def test_feedback_has_its_own_limit(client) -> None:
 def test_shared_report_has_its_own_preview(client) -> None:
     scan = client.post("/api/scan", json={"url": "https://example.com"}).json()
     page = client.get(f"/r/{scan['id']}")
-    assert "<title>Looks safe: example.com" in page.text
+    assert "<title>No strong warning signs: example.com" in page.text
     assert f'content="http://testserver/r/{scan["id"]}"' in page.text
     assert 'content="http://testserver/og/safe.png"' in page.text
     assert page.headers["X-Robots-Tag"] == "noindex"
@@ -200,7 +200,7 @@ def test_shared_report_has_its_own_preview(client) -> None:
 def test_link_shared_in_hindi_has_a_hindi_preview(client) -> None:
     scan = client.post("/api/scan", json={"url": "https://example.com"}).json()
     page = client.get(f"/r/{scan['id']}?lang=hi").text
-    assert '<html lang="hi">' in page and "<title>सुरक्षित लगता है: example.com" in page
+    assert '<html lang="hi">' in page and "<title>खतरे का कोई बड़ा संकेत नहीं: example.com" in page
     assert f'content="http://testserver/r/{scan["id"]}?lang=hi"' in page
     image = re.search(r'content="http://testserver(/og/safe-hi.png)"', page)[1]
     assert client.get(image).headers["content-type"] == "image/png"

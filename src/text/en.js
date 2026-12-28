@@ -104,7 +104,7 @@ export default {
       lists: { bad: "On a scam list", warn: "Site was reported" },
       age: { unknown: "Not known" },
       certificate: { warn: "Not valid", unknown: "None found" },
-      page: { unknown: "No answer" },
+      page: { unknown: "Couldn't read it" },
     },
   },
 
@@ -122,9 +122,11 @@ export default {
         `⚠️ Be careful with this link: ${link}\nPhishNet found warning signs. ${why}`,
     },
     safe: {
-      label: "Looks safe",
-      headline: "Looks safe",
-      share: (link, why, site) => `PhishNet checked ${site}: it looks safe.`,
+      label: "No strong warning signs",
+      headline: "No warning signs found",
+      headlineSome: "No strong warning signs",
+      headlineKnown: "Looks safe", // only for websites we know
+      share: (link, why) => `PhishNet checked this link: ${link}\n${why}`,
     },
     unreachable: {
       label: "Couldn't check",
@@ -153,8 +155,11 @@ export default {
     noSigns: "No warning signs",
     noStrongSigns: "No strong warning signs",
     someSigns: "Some warning signs",
-    noAnswer: "Site didn't answer",
-    unknownDestination: "Destination unknown",
+    noAnswer: "The page didn't open",
+    emptyPage: "The page was empty",
+    shutDown: "The website is shut down",
+    deadEnd: "Destination unknown",
+    opensChat: "It opens a chat or group",
     onlyIfMeant: (site) => `Still, only sign in if you meant to visit ${site}.`,
     notCheckedNotSafe: "Not checked does not mean safe.",
     checked: (ago) => `Checked ${ago}.`,
@@ -182,6 +187,29 @@ export default {
         "Look for spelling mistakes in the address.",
         "Weren't expecting this link? Don't open it.",
         "Try again later. The site may be down, removed or blocking checks.",
+      ],
+      emptyPage: [
+        "Look for spelling mistakes in the address.",
+        "Weren't expecting this link? Don't open it.",
+        "Open the company's app, or type its address yourself.",
+      ],
+      shutDown: [
+        "Weren't expecting this link? Delete the message.",
+        "Already typed something there? Change that password and call your bank.",
+      ],
+      deadEnd: [
+        "Weren't expecting this link? Don't open it.",
+        "Ask the sender for the full address, and check that one here.",
+      ],
+      opensChat: [
+        "Don't know who sent it? Don't join or reply.",
+        "Never tell anyone an OTP in a chat. No bank or company asks for it.",
+        "Offers of easy money, jobs or loans in a chat are often scams.",
+      ],
+      app: [
+        "Don't install this app. Get apps only from the Play Store.",
+        "Already installed it? Turn on flight mode, remove the app, and call your bank from another phone.",
+        "Lost money in India? [Call 1930](tel:1930).",
       ],
     },
     call: "Call 1930",
@@ -300,7 +328,14 @@ export default {
 
   summary: {
     deadEnd: "We couldn't see which website this short link leads to.",
-    noAnswer: "The website didn't answer, so we couldn't look at the page.",
+    noAnswer: "The page didn't open for us, so we don't know what is on it.",
+    emptyPage:
+      "The page was empty for us: it needs scripts, and we never run a website's scripts. So we don't know what is on it.",
+    shutDown: "Its hosting company has shut this website down, so we don't know what was on it.",
+    addressFine: (age) =>
+      `Its address shows no warning signs${age && `, and the website has been online for ${age}`}.`,
+    opensChat: (app) =>
+      `This link opens a chat, group or channel in ${app}. Anyone can make one, and we can't check who runs it.`,
     likeScams: "It shares several signs with known scam pages.",
     belongsTo: (site, brand, age) =>
       `${site} really belongs to ${brand}${age && `, online for ${age}`}.`,
@@ -334,6 +369,34 @@ export default {
       "Flagged by its hosting company",
       "The company that runs the server shows a phishing warning for this page.",
       "its hosting company has flagged it as phishing",
+    ],
+    sent_away: (s, f) => [
+      `Sent our check to ${f.site}`,
+      "Scam pages do this to hide from checks. On your phone, you may see something else.",
+      `it sent our check to ${f.site} instead of showing its own page`,
+    ],
+    site_suspended: () => [
+      "Shut down by its hosting company",
+      "This can happen after complaints, for example about a scam, or when a bill is unpaid.",
+      "its hosting company has shut it down",
+    ],
+    page_blank: () => [
+      "The page was empty for us",
+      "It needs scripts to show anything, and we never run a website's scripts.",
+    ],
+    bad_certificate: () => [
+      "Security certificate is not valid",
+      "Browsers show a warning for this. Don't type anything private there.",
+      "its security certificate is not valid",
+    ],
+    app_download: () => [
+      "Downloads an Android app",
+      "Fake bank apps spread this way and can read your OTPs. Get apps only from the Play Store.",
+      "it downloads an app from outside the Play Store",
+    ],
+    opens_chat: (s, f) => [
+      `Opens ${f.brand}`,
+      "Anyone can make a chat, group or channel there. We can't check who runs it.",
     ],
     brand_impersonation: (s, f, site) => [
       `Pretends to be ${f.brand}`,
@@ -429,6 +492,13 @@ export default {
       f.brand
         ? `${site} really belongs to ${f.brand}.`
         : `${site} is on our list of popular, established sites.`,
+    ],
+    restricted_ending: (s, f) => [
+      `Ends in ${f.ending}`,
+      {
+        ".bank.in": "Only banks approved by the RBI can get this ending.",
+        ".fin.in": "Only finance companies approved by the RBI can get this ending.",
+      }[f.ending] || "Only government offices can get this ending.",
     ],
     cross_domain_redirect: (s, f) => [
       `Sends you to ${f.site}`,
@@ -539,8 +609,12 @@ export default {
         "Yes. A newly launched legitimate site may look suspicious, and a compromised well-known host or brand-new phishing kit may score low. Always verify unexpected login, OTP, or payment requests directly.",
       ],
       [
+        "Why does it rarely say “safe”?",
+        "No check can promise that. For websites we know, it says “Looks safe”. For all others, PhishNet can only tell you that it found no warning signs.",
+      ],
+      [
         "Why does it say “We couldn't check this link”?",
-        "Either the domain did not resolve in DNS, the server refused or timed out, or it targeted a private/non-standard port blocked by SSRF protections. Unmeasured page features are treated as neutral.",
+        "The page did not open for our server, showed an error, or was empty because it needs scripts, which PhishNet never runs. Private addresses and unusual ports are not opened either. When PhishNet can't see a page, it says so instead of calling it safe.",
       ],
       [
         "Do you open the link in a browser?",

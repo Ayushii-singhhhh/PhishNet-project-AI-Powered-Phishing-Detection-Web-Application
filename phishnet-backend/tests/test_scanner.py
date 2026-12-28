@@ -54,6 +54,167 @@ def test_short_link_takes_the_score_of_where_it_leads(scam) -> None:
     assert (good["verdict"]["id"], bad["verdict"]["id"]) == ("safe", "phishing")
 
 
+@pytest.mark.parametrize("status", [403, 404, 500])
+def test_page_we_did_not_see_is_not_called_safe(web, status: int) -> None:
+    web.statuses["https://example.com/"] = status
+    assert scanner.scan("https://example.com/")["verdict"]["id"] == "unreachable"
+
+
+def test_empty_page_is_not_called_safe(web) -> None:
+    web.pages["https://example.com/"] = " "
+    assert scanner.scan("https://example.com/")["verdict"]["id"] == "unreachable"
+
+
+@pytest.mark.parametrize(
+    ("page", "why"),
+    [
+        ("<title>Bank</title><noscript>Enable JavaScript</noscript><div id='root'></div>", "page_blank"),
+        ("<title>Account Suspended</title><p>Contact your hosting provider.</p>", "site_suspended"),
+        ("<title>Just a moment...</title><p>Checking your browser</p>", None),
+        ("<p>This page is unavailable</p>", None),
+    ],
+)
+def test_page_that_hides_its_content_is_not_called_safe(web, page: str, why: str | None) -> None:
+    web.pages["https://example.com/"] = page
+    report = scanner.scan("https://example.com/")
+    assert report["verdict"]["id"] == "unreachable"
+    assert keys(report) & {"page_blank", "site_suspended"} == ({why} if why else set())
+
+
+def test_article_about_captchas_is_an_ordinary_page(web) -> None:
+    web.pages["https://example.com/"] = f"<title>What is a CAPTCHA?</title>{'Real text. ' * 40}"
+    assert scanner.scan("https://example.com/")["verdict"]["id"] == "safe"
+
+
+@pytest.mark.parametrize("link", ["https://hidden.example.com/", "https://www.google.com/url?q=https://hidden.example.com/"])
+def test_page_that_sends_our_check_to_google_is_suspicious(web, link: str) -> None:
+    web.redirects["https://hidden.example.com/"] = ["https://www.google.com/"]
+    report = scanner.scan(link)
+    assert report["verdict"]["id"] == "suspicious"
+    assert [s["facts"] for s in report["signals"] if s["key"] == "sent_away"] == [{"site": "google.com"}]
+
+
+def test_googles_own_misspelled_address_hides_nothing(web) -> None:
+    web.redirects["https://gogle.com/"] = ["https://www.google.com/"]
+    assert "sent_away" not in keys(scanner.scan("https://gogle.com/"))
+
+
+def test_short_link_to_google_is_ordinary(web) -> None:
+    web.redirects["https://bit.ly/x"] = ["https://www.google.com/"]
+    assert scanner.scan("https://bit.ly/x")["verdict"]["id"] == "safe"
+
+
+def test_destination_we_did_not_see_is_not_called_safe(web) -> None:
+    web.redirects["https://www.google.com/x"] = ["https://example.com/"]
+    web.statuses["https://example.com/"] = 403
+    assert scanner.scan("https://www.google.com/x")["verdict"]["id"] == "unreachable"
+
+
+def test_every_address_of_a_known_site_is_known(web) -> None:
+    signals = scanner.scan("https://netbanking.hdfcbank.com/")["signals"]
+    known = [s["facts"] for s in signals if s["key"] == "well_known_site"]
+    assert known == [{"brand": "HDFC Bank"}]
+    assert "well_known_site" not in keys(scanner.scan("https://sites.google.com/view/x"))
+
+
+@pytest.mark.parametrize(
+    "site", ["www.irctc.co.in", "example.gov.in", "example.bank.in", "timesofindia.indiatimes.com"]
+)
+def test_address_that_proves_its_owner_is_enough(web, site: str) -> None:
+    web.statuses[f"https://{site}/"] = 403
+    assert scanner.scan(f"https://{site}/")["verdict"]["id"] == "safe"
+
+
+def test_warning_signs_count_even_if_the_page_does_not_open(scam) -> None:
+    scam.down.add(SCAM)
+    assert scanner.scan(SCAM)["verdict"]["id"] == "phishing"
+
+
+def test_page_is_not_held_against_a_site_that_only_forwards_to_it(web) -> None:
+    web.redirects["https://old-shop.com/pay"] = ["https://www.paypal.com/"]
+    web.pages["https://www.paypal.com/"] = LOGIN_PAGE
+    report = scanner.scan("https://old-shop.com/pay")
+    assert report["verdict"]["id"] == "safe" and "page_brand" not in keys(report)
+
+
+def test_article_about_a_brand_is_not_a_copy(web) -> None:
+    web.pages["https://example.com/openai-news"] = "<title>OpenAI: new office</title>Text"
+    assert not keys(scanner.scan("https://example.com/openai-news")) & {"page_brand", "brand_in_path"}
+
+
+def test_bad_certificate_is_a_warning(web, monkeypatch) -> None:
+    bad = {"reachable": True, "verified": False, "invalid": True, "issuer": None, "age_days": None}
+    monkeypatch.setattr(netsafe, "tls_info", lambda host, port=443: bad)
+    report = scanner.scan("https://example.com/")
+    assert report["verdict"]["id"] == "suspicious" and "bad_certificate" in keys(report)
+
+
+def test_careless_government_office_is_not_suspicious(web, monkeypatch) -> None:
+    bad = {"reachable": True, "verified": False, "invalid": True, "issuer": None, "age_days": None}
+    monkeypatch.setattr(netsafe, "tls_info", lambda host, port=443: bad)
+    report = scanner.scan("https://example.gov.in/")
+    assert report["verdict"]["id"] == "safe" and "bad_certificate" in keys(report)
+
+
+def test_address_without_http_is_opened_the_way_browsers_do(web, monkeypatch) -> None:
+    bad = {"reachable": True, "verified": False, "invalid": True, "issuer": None, "age_days": None}
+    monkeypatch.setattr(netsafe, "tls_info", lambda host, port=443: bad)
+    assert scanner.scan("example.com")["url"] == "http://example.com/"
+    web.down.add("http://example.com")
+    report = scanner.scan("example.com")
+    assert report["url"] == "https://example.com/" and "bad_certificate" in keys(report)
+
+
+def test_certificate_shared_with_the_brand_proves_a_country_site(web, monkeypatch) -> None:
+    names = ["*.paypal.co.za", "www.paypal.com"]
+    shared = {"reachable": True, "verified": True, "issuer": "CA", "age_days": 60, "names": names}
+    monkeypatch.setattr(netsafe, "tls_info", lambda host, port=443: shared)
+    web.ages["paypal.co.za"] = {"found": None, "age_days": None, "expires_in_days": None}
+    web.pages["https://paypal.co.za/"] = LOGIN_PAGE
+    assert not keys(scanner.scan("https://paypal.co.za/")) & {"brand_same_name", "page_brand"}
+    web.pages["https://paypal-login.com/"] = LOGIN_PAGE
+    assert "brand_impersonation" in keys(scanner.scan("https://paypal-login.com/"))
+
+
+def test_forgotten_issuer_is_not_a_warning(web, monkeypatch) -> None:
+    odd = {"reachable": True, "verified": False, "invalid": False, "issuer": None, "age_days": None}
+    monkeypatch.setattr(netsafe, "tls_info", lambda host, port=443: odd)
+    report = scanner.scan("https://example.com/")
+    assert report["verdict"]["id"] == "safe" and "bad_certificate" not in keys(report)
+
+
+def test_android_app_from_outside_the_play_store(web) -> None:
+    web.types["https://example.com/get"] = "application/vnd.android.package-archive"
+    for link in ("https://example.com/yono.apk", "https://example.com/get"):
+        report = scanner.scan(link)
+        assert report["verdict"]["id"] == "suspicious" and "app_download" in keys(report)
+
+
+def test_brand_new_site_is_never_called_safe(web) -> None:
+    web.ages["example.com"] = {"found": True, "age_days": 4, "expires_in_days": 361}
+    assert scanner.scan("https://example.com/")["verdict"]["id"] == "suspicious"
+
+
+def test_nobody_can_check_who_runs_a_chat(web) -> None:
+    report = scanner.scan("https://t.me/earn_daily")
+    opens = [s["facts"] for s in report["signals"] if s["key"] == "opens_chat"]
+    assert opens == [{"brand": "Telegram"}]
+    assert report["verdict"]["id"] == "unreachable" and report["risk"] < 30
+    front_page = scanner.scan("https://t.me/")
+    assert front_page["verdict"]["id"] == "safe" and "opens_chat" not in keys(front_page)
+
+
+def test_ending_that_only_banks_and_government_get(web) -> None:
+    signals = scanner.scan("https://smalltown.bank.in/")["signals"]
+    assert [s["facts"] for s in signals if s["key"] == "restricted_ending"] == [{"ending": ".bank.in"}]
+
+
+def test_http_link_the_site_upgrades_itself_is_ordinary(web) -> None:
+    web.redirects["http://example.com/"] = ["https://example.com/"]
+    report = scanner.scan("http://example.com/")
+    assert report["technical"]["https"] is True and report["verdict"]["id"] == "safe"
+
+
 def test_short_link_that_hides_its_destination_is_not_called_safe(web) -> None:
     assert scanner.scan("https://bit.ly/gone")["verdict"]["id"] == "unreachable"
     assert scanner.scan("https://tinyurl.com/")["verdict"]["id"] == "safe"  # its own home page
@@ -95,6 +256,11 @@ def test_recent_domain_using_a_brands_exact_name_is_a_strong_signal(web) -> None
     assert points(scanner.scan("https://paypal.co.za/")) == 15
     web.ages["paypal.co.za"] = {"found": True, "age_days": 20, "expires_in_days": 345}
     assert points(scanner.scan("https://paypal.co.za/")) == 40
+    # Where the age is a secret, the name is only trusted if it leads to the brand itself.
+    web.ages["paypal.co.za"] = {"found": None, "age_days": None, "expires_in_days": None}
+    assert points(scanner.scan("https://paypal.co.za/")) == 30
+    web.redirects["https://paypal.co.za/"] = ["https://www.paypal.com/za/"]
+    assert scanner.scan("https://paypal.co.za/")["verdict"]["id"] == "safe"
 
 
 @pytest.mark.parametrize(
@@ -225,9 +391,8 @@ def test_progress_of_an_ordinary_site(web) -> None:
 
 def test_progress_shows_what_is_wrong(scam, monkeypatch) -> None:
     monkeypatch.setattr(feeds, "match", lambda url: feeds.Match("OpenPhish", exact=True))
-    monkeypatch.setattr(
-        netsafe, "tls_info", lambda host, port=443: {"reachable": True, "verified": False}
-    )
+    bad = {"reachable": True, "verified": False, "invalid": True}
+    monkeypatch.setattr(netsafe, "tls_info", lambda host, port=443: bad)
     scam.down.add(SCAM)
     assert steps(SCAM) == {
         "address": {"status": "done"},

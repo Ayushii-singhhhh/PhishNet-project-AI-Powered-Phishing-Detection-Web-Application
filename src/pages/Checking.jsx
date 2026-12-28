@@ -7,7 +7,7 @@ import Radar from "../components/Radar.jsx";
 import { VERDICTS } from "../components/ReportView.jsx";
 import StatusIcon from "../components/StatusIcon.jsx";
 import { t } from "../lib/language.js";
-import { age } from "../lib/plain.js";
+import { age, headline } from "../lib/plain.js";
 import useTitle from "../lib/useTitle.js";
 
 const STEPS = ["address", "lists", "age", "certificate", "page"];
@@ -45,7 +45,7 @@ export default function Checking() {
   const url = useLocation().state?.url;
   const [results, setResults] = useState({});
   const [slow, setSlow] = useState(false);
-  const [verdict, setVerdict] = useState(null); // null until the check is finished
+  const [found, setFound] = useState(null); // the report, once the check is finished
 
   useEffect(() => {
     if (!url) return undefined;
@@ -53,7 +53,7 @@ export default function Checking() {
     const { signal } = controller;
     const timers = [setTimeout(() => setSlow(true), SLOW_START_MS)];
     setResults({});
-    setVerdict(null);
+    setFound(null);
 
     scanUrl(url, {
       signal,
@@ -63,7 +63,7 @@ export default function Checking() {
     })
       .then((report) => {
         if (signal.aborted) return;
-        setVerdict(VERDICTS[report.verdict?.id] ? report.verdict.id : "unreachable");
+        setFound(report);
         const open = () => navigate(`/r/${report.id}`, { replace: true, state: { report } });
         timers.push(setTimeout(open, SHOW_FOUND_MS));
       })
@@ -83,7 +83,8 @@ export default function Checking() {
   const finished = Object.keys(results).length;
   let { note } = t.checking;
   if (slow && finished === 0) note = t.checking.slow;
-  if (verdict) note = t.checking.opening;
+  if (found) note = t.checking.opening;
+  const { tone } = VERDICTS[found?.verdict?.id] || VERDICTS.unreachable;
 
   return (
     <>
@@ -95,13 +96,13 @@ export default function Checking() {
       </div>
 
       <section className="checking">
-        <Radar tone={verdict ? VERDICTS[verdict].tone : "looking"} />
+        <Radar tone={found ? tone : "looking"} />
         <div>
           <p className="checked-link">
             <Icon name="link" size={18} />
             <span className="mono">{url}</span>
           </p>
-          <h1>{verdict ? t.verdicts[verdict].headline : t.checking.heading}</h1>
+          <h1>{found ? headline(found) : t.checking.heading}</h1>
           <p className="checking-note" role="status">
             {note}
           </p>

@@ -33,10 +33,11 @@ _MAX_RULE_POINTS = 60
 # how the 2015 training data was built. Without another warning sign it stays out of the
 # warning zone. Live phishing almost always shows one.
 _SUPPORTING_POINTS = 6
-# The model already sees the domain's age, so a fairly young domain is not a second opinion.
-_NOT_SUPPORT = {"domain_new"}
+# The model already sees the domain's age and its certificate, so these are no second opinion.
+_NOT_SUPPORT = {"domain_new", "bad_certificate"}
 _MODEL_ALONE_LIMIT = 25.0
 _YOUNG_DAYS = 90
+_ESTABLISHED_DAYS = 730
 
 _LEVEL_ORDER = {"bad": 0, "warn": 1, "good": 2, "info": 3}
 
@@ -61,9 +62,12 @@ _NON_WEB_SCHEME_RE = re.compile(
     r"(javascript|vbscript|data|blob|file|about|mailto|tel|sms|intent):", re.IGNORECASE
 )
 
+_ANDROID_APP = "application/vnd.android.package-archive"
+
 _UNKNOWN_TLS: dict[str, Any] = {
     "reachable": False,
     "verified": False,
+    "invalid": False,
     "issuer": None,
     "age_days": None,
     "error": "timeout",
@@ -260,12 +264,20 @@ def _destination_of(url: str, fetch: netsafe.FetchResult) -> str | None:
     return final if _site_of(_host_of(final)) != _site_of(_host_of(url)) else None
 
 
+def _leads_to_brand(hosts: Iterable[str], brand_hit: dict[str, str]) -> bool:
+    """Return True if one of the hosts is an official address of the brand."""
+    return any(
+        knowledge.same_owner(features.split_domain(h.removeprefix("*."))[1], brand_hit["domain"])
+        for h in hosts
+    )
+
+
 @dataclass
 class _Assessment:
     """The score and evidence for one address."""
 
     risk: int
-    unreachable: bool
+    unseen: bool  # the page was not read, and the address alone does not prove who owns it
     signals: list[dict[str, Any]]
     evidence: dict[str, dict[str, Any]]
     probability: float
@@ -304,7 +316,6 @@ def _assess(
         dns_ok=dns_ok,
     )
     evidence = feat_result["evidence"]
-    meta = feat_result["meta"]
     probability = get_model().phishing_probability(evidence)
 
     signals: list[dict[str, Any]] = []
@@ -320,6 +331,9 @@ def _assess(
         val = ev["value"]
         note = ev.get("note", "")
         neg_txt, pos_txt, zero_txt = FEATURE_TEXT[name]
+
+        if name == "HTTPS" and val == 0 and (tls.get("verified") or tls.get("invalid")):
+            continue  # the rules below say what is special about this certificate
 
         if name == "HTTPS" and val == -1 and scheme == "https":
             _add_signal(
@@ -389,8 +403,16 @@ def _assess(
             level="bad",
             title="The hosting company has flagged this page as suspected phishing",
             detail="",
-            points=45,
+            points=60,
             key="host_warning",
+        )
+    if info.suspended:
+        _add_signal(
+            signals,
+            level="warn",
+            title="The hosting company has shut this website down",
+            points=10,
+            key="site_suspended",
         )
 
     # 4c. Rule signals with risk points
@@ -410,17 +432,35 @@ def _assess(
     brand_hit = knowledge.brand_check(
         host, registrable, domain_label, sub_labels, parsed.path
     )
+    ending = None if shared_host else knowledge.restricted_ending(registrable)
     domain_age = rdap_data.get("age_days")
+    new = domain_age is not None and domain_age < 365
+    established = domain_age is not None and domain_age > _ESTABLISHED_DAYS and not shared_host
+    page_brand = knowledge.page_brand(info.names, host, registrable, info.sensitive, established)
+    if (
+        brand_hit
+        and brand_hit["kind"] in ("same-name", "contains")
+        and _leads_to_brand(tls.get("names", ()), brand_hit)
+    ):
+        # Only the brand itself can get a certificate that also covers its main address.
+        if page_brand and page_brand.name == brand_hit["name"]:
+            page_brand = None
+        brand_hit = None
     if brand_hit:
         if brand_hit["kind"] == "same-name":
-            # google.co.za is really Google; a brand name registered recently rarely is.
-            new = domain_age is not None and domain_age < 365
+            # google.co.za is really Google; a brand name registered recently rarely is. Where
+            # the age is a secret (roblox.com.et), it is only trusted if it leads to the brand.
+            genuine = domain_age is not None or _leads_to_brand(
+                [_host_of(fetch.final_url or "")], brand_hit
+            )
+            if page_brand and page_brand.name == brand_hit["name"] and not new:
+                page_brand = None  # its pages naturally say so too
             _add_signal(
                 signals,
                 level="bad" if new else "warn",
                 title=f"Uses the name {brand_hit['name']} on a different domain",
                 detail=f"The main site is {brand_hit['domain']}",
-                points=40 if new else 15,
+                points=40 if new else 15 if genuine else 30,
                 key="brand_same_name",
                 brand=brand_hit["name"],
                 official=brand_hit["domain"],
@@ -431,7 +471,7 @@ def _assess(
                 level="warn",
                 title=f"Uses the name {brand_hit['name']} inside its own",
                 detail=f"The main site is {brand_hit['domain']}",
-                points=20,
+                points=30 if new else 20,
                 key="brand_inside_name",
                 brand=brand_hit["name"],
                 official=brand_hit["domain"],
@@ -455,13 +495,12 @@ def _assess(
                 level="warn",
                 title=f"Brand name '{brand_hit['brand']}' appears in URL path",
                 detail=f"Official domain is {brand_hit['domain']}",
-                points=10,
+                points=22 if shared_host else 10,
                 key="brand_in_path",
                 brand=brand_hit["name"],
                 official=brand_hit["domain"],
             )
 
-    page_brand = knowledge.page_brand(info.names, host, registrable, info.sensitive)
     if page_brand:
         _add_signal(
             signals,
@@ -469,7 +508,7 @@ def _assess(
             title=f"The page presents itself as {page_brand.name}",
             detail=f"The real site is {page_brand.official[0]}",
             # No real brand runs its site on free hosting.
-            points=52 if shared_host else 35 if info.sensitive else 25,
+            points=52 if shared_host else 35 if info.sensitive else 30,
             key="page_brand",
             brand=page_brand.name,
             official=page_brand.official[0],
@@ -497,9 +536,6 @@ def _assess(
             ending=f".{tld}",
         )
 
-    is_well_known = bool(
-        known and (host == registrable or host == f"www.{registrable}")
-    )
     kw_hits = knowledge.keyword_hits(host, parsed.path)
     if len(kw_hits) >= 2 and not known:
         _add_signal(
@@ -531,7 +567,7 @@ def _assess(
             key="ip_host",
         )
 
-    if meta["has_password_field"] and scheme != "https":
+    if info.asks_password and scheme != "https":
         _add_signal(
             signals,
             level="bad",
@@ -558,7 +594,7 @@ def _assess(
                 level="bad",
                 title="Very newly registered domain",
                 detail=f"{domain_age} days old",
-                points=15,
+                points=30,
                 key="domain_very_new",
                 days=domain_age,
             )
@@ -572,7 +608,7 @@ def _assess(
                 key="domain_new",
                 days=domain_age,
             )
-        elif domain_age > 730:
+        elif domain_age > _ESTABLISHED_DAYS:
             _add_signal(
                 signals,
                 level="good",
@@ -593,6 +629,30 @@ def _assess(
             key="new_cert",
         )
 
+    if (scheme == "https" and tls.get("invalid")) or any(
+        _site_of(h) == _site_of(host) for h in fetch.bad_certificates
+    ):
+        _add_signal(
+            signals,
+            level="bad",
+            title="The security certificate is not valid",
+            detail="",
+            points=10 if ending else 30,  # careless, but we know whose site it is
+            key="bad_certificate",
+        )
+
+    if not known and (
+        parsed.path.lower().endswith(".apk") or fetch.content_type.startswith(_ANDROID_APP)
+    ):
+        _add_signal(
+            signals,
+            level="bad",
+            title="Downloads an Android app from outside the Play Store",
+            detail="",
+            points=35,
+            key="app_download",
+        )
+
     if info.sensitive and not known and (domain_age is None or domain_age < _YOUNG_DAYS):
         _add_signal(
             signals,
@@ -603,7 +663,7 @@ def _assess(
                 else "Asks for an OTP, PIN, card or wallet details on a new or unknown site"
             ),
             detail="",
-            points=15,
+            points=22 if shared_host else 15,  # enough for a warning on free hosting
             key="password_young_domain",
             password=info.asks_password,
         )
@@ -619,7 +679,7 @@ def _assess(
         )
 
     # 4d. Well-known site signal
-    if is_well_known:
+    if known:
         _add_signal(
             signals,
             level="good",
@@ -630,6 +690,17 @@ def _assess(
             brand=knowledge.official_name(registrable),
         )
 
+    if ending:
+        _add_signal(
+            signals,
+            level="good",
+            title=f"Only verified organisations can get an address ending in {ending}",
+            detail=registrable,
+            points=0,
+            key="restricted_ending",
+            ending=ending,
+        )
+
     # 5. Risk score
     points = sum(s["points"] for s in signals)
     base = probability * 100.0
@@ -637,7 +708,7 @@ def _assess(
     if support < _SUPPORTING_POINTS:
         base = min(base, _MODEL_ALONE_LIMIT)
     raw_risk = base + min(_MAX_RULE_POINTS, points)
-    if is_well_known:
+    if known:
         raw_risk = min(raw_risk, 6.0)
     if blocked or (listed and listed.exact):
         raw_risk = 100.0
@@ -645,7 +716,7 @@ def _assess(
 
     return _Assessment(
         risk=risk,
-        unreachable=(not dns_ok) or (not fetch.ok and not tls.get("reachable")),
+        unseen=not dns_ok or not (_was_read(fetch, info) or known or ending),
         signals=signals,
         evidence=evidence,
         probability=probability,
@@ -656,13 +727,7 @@ def _assess(
     )
 
 
-def _verdict(risk: int, unreachable: bool) -> dict[str, str]:
-    if unreachable and risk < 60:
-        return {
-            "id": "unreachable",
-            "label": "Could not reach this site",
-            "advice": "This address did not respond, so page content could not be inspected; treat unexpected links with caution.",
-        }
+def _verdict(risk: int, unseen: bool) -> dict[str, str]:
     if risk >= 60:
         return {
             "id": "phishing",
@@ -675,9 +740,15 @@ def _verdict(risk: int, unreachable: bool) -> dict[str, str]:
             "label": "Suspicious",
             "advice": "Some warning signs were found; verify the domain independently before signing in or sharing sensitive data.",
         }
+    if unseen:
+        return {
+            "id": "unreachable",
+            "label": "Could not check this site",
+            "advice": "The page did not open, so its content could not be inspected; treat unexpected links with caution.",
+        }
     return {
         "id": "safe",
-        "label": "Looks safe",
+        "label": "No strong warning signs",
         "advice": "No strong phishing indicators were found, though no automated check can guarantee a site is completely safe.",
     }
 
@@ -725,13 +796,39 @@ def _age_step(rdap_data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _certificate_step(tls: dict[str, Any]) -> dict[str, Any]:
-    if tls.get("verified"):
-        return _step("certificate", "done")
-    return _step("certificate", "warn" if tls.get("reachable") else "unknown")
+    if tls.get("invalid"):
+        return _step("certificate", "warn")
+    return _step("certificate", "done" if tls.get("reachable") else "unknown")
+
+
+def _was_read(fetch: netsafe.FetchResult, info: page.PageInfo) -> bool:
+    return fetch.seen and not info.unread
+
+
+def _was_sent_away(url: str, fetch: netsafe.FetchResult) -> bool:
+    """Return True if a site we do not know sent us to a search engine instead of its page."""
+    if not fetch.final_url or not knowledge.is_search_page(fetch.final_url):
+        return False
+    final_host = _host_of(fetch.final_url)
+    engine = features.split_domain(final_host)[0].domain
+    for hop in (url, *fetch.redirects):
+        host = _host_of(hop)
+        ext, site, _ = features.split_domain(host)
+        if (
+            ext.domain == engine
+            or knowledge.popularity(site)["known"]
+            or site in features.SHORTENERS
+        ):
+            continue
+        typo = knowledge.brand_check(host, site, ext.domain, (), "")
+        if typo and typo["kind"] == "typosquat" and _leads_to_brand([final_host], typo):
+            continue  # gogle.com belongs to Google
+        return True
+    return False
 
 
 def _page_step(fetch: netsafe.FetchResult) -> dict[str, Any]:
-    return _step("page", "done" if fetch.ok else "unknown")
+    return _step("page", "done" if _was_read(fetch, page.inspect(fetch)) else "unknown")
 
 
 def scan(raw_url: str) -> dict[str, Any]:
@@ -775,26 +872,37 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
                 yield _page_step(fetch)
     dns_ok = _result(dns_fut, first_until, True)
 
-    if not had_scheme and not tls.get("reachable") and dns_ok:
-        url = f"http://{url[len('https://'):]}"
-        page_url = forwarded[-1] if forwarded else url
+    if not had_scheme and dns_ok and (tls.get("invalid") or not tls.get("reachable")):
+        # Browsers do the same when someone types an address without http or https.
+        plain_url = f"http://{url[len('https://'):]}"
+        page_url = forwarded[-1] if forwarded else plain_url
         page_fut = _POOL.submit(netsafe.safe_fetch, page_url, deadline=first_until + 2)
-        fetch = _page_result(page_fut, first_until + 2)
+        plain = _page_result(page_fut, first_until + 2)
+        if plain.ok or not fetch.ok:
+            url, fetch = plain_url, plain
     fetch.redirects = forwarded + fetch.redirects
 
     info = page.inspect(fetch)
-
+    final_url = _destination_of(url, fetch)
+    # Most sites move an http:// link to a secure connection themselves.
+    moved = not final_url and (fetch.final_url or "").startswith("https://")
     origin = _assess(
-        url, fetch=fetch, tls=tls, rdap_data=rdap_data, dns_ok=dns_ok, info=info
+        re.sub("^http://", "https://", url) if moved else url,
+        fetch=fetch,
+        tls=tls,
+        rdap_data=rdap_data,
+        dns_ok=dns_ok,
+        # What a page says belongs to the site it is on, not to a link that only leads there.
+        info=page.PageInfo() if final_url else info,
     )
-    decided = origin
+    decided = landing = origin
     signals = origin.signals
 
     judged = _site_of(host)
     shortened = registrable in features.SHORTENERS or host in features.SHORTENERS
+    sent_away = _was_sent_away(url, fetch)
     # A link is as risky as the place it ends up, however trusted the first site is.
     destination: dict[str, Any] | None = None
-    final_url = _destination_of(url, fetch)
     if final_url:
         final_host = _host_of(final_url)
         final_site = _site_of(final_host)
@@ -806,7 +914,7 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
         yield _certificate_step(final_tls)
         final_rdap = _result(rdap_fut, until, _UNKNOWN_RDAP)
         yield _age_step(final_rdap)
-        target = _assess(
+        landing = target = _assess(
             final_url,
             fetch=fetch,
             tls=final_tls,
@@ -820,11 +928,13 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
             "domain": final_site,
             "risk": target.risk,
         }
-        if shortened or target.risk >= origin.risk:
+        if not sent_away and (shortened or target.risk >= origin.risk):
             decided = target
             signals = target.signals
             judged = final_site
-        if not knowledge.same_owner(registrable, features.split_domain(final_host)[1]):
+        if not sent_away and not knowledge.same_owner(
+            registrable, features.split_domain(final_host)[1]
+        ):
             _add_signal(
                 signals,
                 level="warn",
@@ -839,12 +949,43 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
             )
 
     elif shortened and urlsplit(url).path.strip("/"):
-        origin.unreachable = True  # without its destination, a short link was not checked
+        origin.unseen = True  # without its destination, a short link was not checked
 
     if not page_done:
         yield _page_step(fetch)
+    if info.blank and landing.unseen:
+        _add_signal(
+            signals,
+            level="info",
+            title="The page has no text until its scripts run, and we never run them",
+            key="page_blank",
+        )
+
+    for address in (url, final_url or ""):
+        app = knowledge.CHAT_LINKS.get(_host_of(address))
+        if app and urlsplit(address).path.strip("/"):
+            landing.unseen = True  # the app is real, but who runs the chat is unknown
+            _add_signal(
+                signals,
+                level="warn",
+                title=f"Opens a chat or group in {app}",
+                key="opens_chat",
+                brand=app,
+            )
+            break
 
     risk = decided.risk
+    if sent_away:
+        risk = min(100, risk + 30)
+        _add_signal(
+            signals,
+            level="bad",
+            title="Sent our check to a search engine instead of showing its page",
+            detail=_host_of(fetch.final_url),
+            points=30,
+            key="sent_away",
+            site=features.split_domain(_host_of(fetch.final_url))[1],
+        )
     blocked_hop = next((_host_of(hop) for hop in fetch.redirects if _is_reported(hop)), None)
     if blocked_hop and risk < 100:
         risk = 100
@@ -856,7 +997,7 @@ def scan_steps(raw_url: str) -> Iterator[dict[str, Any]]:
             points=100,
             key="final_blocklisted",
         )
-    verdict = _verdict(risk, decided.unreachable)
+    verdict = _verdict(risk, landing.unseen)
     evidence = decided.evidence
 
     # 7. Unverified groups

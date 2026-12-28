@@ -63,7 +63,13 @@ export function findings(report) {
   return list;
 }
 
-const BEST_SIGNS = ["well_known_site", "domain_established", "feat_HTTPS", "feat_AgeofDomain"];
+const BEST_SIGNS = [
+  "well_known_site",
+  "restricted_ending",
+  "domain_established",
+  "feat_HTTPS",
+  "feat_AgeofDomain",
+];
 
 // The good signs worth showing first.
 export function goodSigns(report) {
@@ -102,24 +108,55 @@ function sentence(clauses) {
   return parts.length > 0 ? t.sentence(parts) : "";
 }
 
-// A short link that did not show where it leads.
-export function isDeadEnd(report) {
-  return (
-    report.verdict?.id === "unreachable" &&
-    (report.signals || []).some((s) => s.key === "shortener")
-  );
+function signal(report, key) {
+  return (report.signals || []).find((s) => s.key === key);
+}
+
+// Why we could not check the link: an entry of t.result and t.summary.
+export function whyUnseen(report) {
+  if (signal(report, "opens_chat")) return "opensChat";
+  if (signal(report, "shortener")) return "deadEnd"; // it did not show where it leads
+  if (signal(report, "site_suspended")) return "shutDown";
+  return signal(report, "page_blank") ? "emptyPage" : "noAnswer";
+}
+
+// What people should do now, step by step. Nothing if we found no danger.
+export function advice(report) {
+  const { steps } = t.result;
+  const verdict = report.verdict?.id;
+  if (signal(report, "app_download")) return steps.app;
+  return (verdict === "unreachable" && steps[whyUnseen(report)]) || steps[verdict];
+}
+
+// "Looks safe" is only for websites we know. For others we can only say what we didn't find.
+export function headline(report) {
+  const words = t.verdicts[report.verdict?.id] || t.verdicts.unreachable;
+  if (words !== t.verdicts.safe) return words.headline;
+  if (isKnown(report)) return words.headlineKnown;
+  return reasons(report).length > 0 ? words.headlineSome : words.headline;
+}
+
+export function isKnown(report) {
+  return Boolean(signal(report, "well_known_site"));
 }
 
 export function summary(report) {
   const site = judgedSite(report);
   const why = sentence(reasons(report).map((r) => r.clause));
   const verdict = report.verdict?.id;
-  if (isDeadEnd(report)) return t.summary.deadEnd;
-  if (verdict === "unreachable") return `${t.summary.noAnswer} ${why}`.trim();
-  if (verdict !== "safe") return why || t.summary.likeScams;
-  const known = (report.signals || []).find((s) => s.key === "well_known_site");
   const days = report.technical?.domain_age_days;
   const online = days > 730 ? age(days) : "";
+  if (verdict === "unreachable") {
+    const unseen = whyUnseen(report);
+    if (unseen === "deadEnd") return t.summary.deadEnd;
+    if (unseen === "opensChat") {
+      return t.summary.opensChat(signal(report, "opens_chat").facts.brand);
+    }
+    const rest = unseen === "shutDown" ? "" : why || t.summary.addressFine(online);
+    return `${t.summary[unseen]} ${rest}`.trim();
+  }
+  if (verdict !== "safe") return why || t.summary.likeScams;
+  const known = signal(report, "well_known_site");
   if (known?.facts?.brand) return t.summary.belongsTo(site, known.facts.brand, online);
   if (known) return t.summary.wellKnown(site, online);
   if (why) return t.summary.noStrongSigns(why);

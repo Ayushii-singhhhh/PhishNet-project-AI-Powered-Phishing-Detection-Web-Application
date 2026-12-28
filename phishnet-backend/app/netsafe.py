@@ -19,13 +19,25 @@ import urllib3
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection, HTTPSConnection
-from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
+from urllib3.exceptions import ConnectTimeoutError, InsecureRequestWarning, NewConnectionError
 from urllib3.util.connection import create_connection
 from urllib3.util.ssl_ import create_urllib3_context
 
+urllib3.disable_warnings(InsecureRequestWarning)  # safe_fetch does it on purpose
+
 ALLOWED_PORTS = {80, 443, 8080, 8443}
 MAX_BODY_BYTES = 1536 * 1024  # 1.5 MiB
-USER_AGENT = "PhishNetScanner/2.0"
+# The usual way for a robot to say who it is. Some sites turn away anything shorter, or
+# any name with "scanner" in it.
+_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; PhishNet/2.0; link checker)",
+    "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-IN,en;q=0.9",
+}
+# OpenSSL's codes for a certificate whose issuer the site forgot to send. Browsers find the
+# issuer themselves, so visitors see no warning.
+_MISSING_ISSUER = {2, 20, 21}
+_OTHER_NAME = 62  # OpenSSL's code for a certificate that belongs to another address
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
@@ -138,23 +150,41 @@ class SafeHTTPSConnectionPool(urllib3.HTTPSConnectionPool):
 
 # Reading the list of trusted certificates took more processor time than the rest of a
 # request, so it is read once and shared. Every connection is still verified against it.
+# The list is certifi's, not the system's: Windows only has the issuers it has needed so far.
 @cache
-def _fetch_context() -> ssl.SSLContext:
+def _tls_context(verify: bool) -> ssl.SSLContext:
     context = create_urllib3_context()
-    context.load_verify_locations(requests.certs.where())
+    if verify:
+        context.load_verify_locations(requests.certs.where())
+    else:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
     return context
 
 
-@cache
-def _system_context() -> ssl.SSLContext:
-    return ssl.create_default_context()
+def _browsers_warn(problem: ssl.SSLCertVerificationError, host: str, port: int) -> bool:
+    """Return whether visitors would see a warning about a certificate that failed our check."""
+    if problem.verify_code == _OTHER_NAME:
+        # Browsers go to www.site.com by themselves if only that address has a certificate.
+        other = host[4:] if host.startswith("www.") else f"www.{host}"
+        try:
+            with socket.create_connection((resolve_public(host, port), port), timeout=3) as sock:
+                with _tls_context(True).wrap_socket(sock, server_hostname=other):
+                    return False
+        except (UnsafeTarget, OSError, ValueError):
+            return True
+    return problem.verify_code not in _MISSING_ISSUER
 
 
 class SafeHTTPAdapter(HTTPAdapter):
     """Requests HTTPAdapter enforcing DNS-rebinding-safe connection pools."""
 
+    def __init__(self, verify: bool = True) -> None:
+        self._verify = verify
+        super().__init__()
+
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
-        pool_kwargs["ssl_context"] = _fetch_context()
+        pool_kwargs["ssl_context"] = _tls_context(self._verify)
         super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
         self.poolmanager.pool_classes_by_scheme = {
             "http": SafeHTTPConnectionPool,
@@ -166,12 +196,13 @@ class SafeHTTPAdapter(HTTPAdapter):
         conn.ca_certs = None  # the shared context already has them
 
 
-def make_safe_session() -> requests.Session:
+def make_safe_session(verify: bool = True) -> requests.Session:
     """Create a requests.Session configured with SSRF-safe adapters and no proxy env."""
     session = requests.Session()
     session.trust_env = False
-    session.headers.update({"User-Agent": USER_AGENT})
-    adapter = SafeHTTPAdapter()
+    session.verify = verify
+    session.headers.update(_HEADERS)
+    adapter = SafeHTTPAdapter(verify)
     session.mount("http://", adapter)
     session.mount("https://", adapter)
     return session
@@ -185,6 +216,13 @@ class FetchResult:
     status: int | None
     html: str
     redirects: list[str] = field(default_factory=list)
+    content_type: str = ""
+    bad_certificates: list[str] = field(default_factory=list)  # hosts browsers would warn about
+
+    @property
+    def seen(self) -> bool:
+        """Whether this is the page itself, not an error, a "you are blocked" page or a file."""
+        return self.ok and (self.status or 200) < 400 and bool(self.html.strip())
 
     @cached_property
     def soup(self) -> BeautifulSoup:
@@ -192,8 +230,8 @@ class FetchResult:
         return BeautifulSoup(self.html, "lxml")
 
 
-def _find_unsafe_target(exc: BaseException) -> UnsafeTarget | None:
-    """Walk __cause__, __context__, and args chains to locate a wrapped UnsafeTarget."""
+def _find_cause(exc: BaseException, wanted: type[BaseException]) -> BaseException | None:
+    """Walk __cause__, __context__, and args chains to locate a wrapped exception."""
     seen: set[int] = set()
     stack: list[BaseException] = [exc]
     while stack:
@@ -201,7 +239,7 @@ def _find_unsafe_target(exc: BaseException) -> UnsafeTarget | None:
         if id(cur) in seen:
             continue
         seen.add(id(cur))
-        if isinstance(cur, UnsafeTarget):
+        if isinstance(cur, wanted):
             return cur
         if cur.__cause__ is not None:
             stack.append(cur.__cause__)
@@ -218,6 +256,32 @@ def _should_decode_body(content_type: str) -> bool:
     if not ct:
         return True
     return ("html" in ct) or ("xml" in ct)
+
+
+_CHARSET_RE = re.compile(r"charset\s*=\s*[\"']?\s*([\w-]{2,30})", re.IGNORECASE)
+# What browsers accept. Python knows more, and some of those can be made to run for hours.
+_WEB_CHARSET_RE = re.compile(
+    r"utf-?8|utf-?16([lb]e)?|us-ascii|latin1|iso-?8859-\d{1,2}|(windows-|cp)(125\d|874)|gbk|gb2312|"
+    r"gb18030|big5(-hkscs)?|euc-(jp|kr)|shift[_-]jis|iso-2022-jp|koi8-[ru]|tis-620|macintosh",
+    re.IGNORECASE,
+)
+
+
+def _decode(body: bytes, content_type: str) -> str:
+    """Decode a page: the header names the charset, or else the page itself, or else it is UTF-8."""
+    named = _CHARSET_RE.search(content_type) or next(
+        (
+            found
+            for tag in _META_RE.findall(body[:4096].decode("ascii", "replace"))
+            if (found := _CHARSET_RE.search(tag))
+        ),
+        None,
+    )
+    charset = named[1] if named and _WEB_CHARSET_RE.fullmatch(named[1]) else "utf-8"
+    try:
+        return body.decode(charset, errors="replace")
+    except LookupError:
+        return body.decode("utf-8", errors="replace")
 
 
 _META_RE = re.compile(r"<meta\b[^>]{0,1000}>", re.IGNORECASE)
@@ -256,62 +320,64 @@ def safe_fetch(
 ) -> FetchResult:
     """Fetch an untrusted URL safely with manual redirect validation and a 1.5 MiB cap.
 
-    deadline is a time.monotonic() value after which no further request is made.
+    deadline is a time.monotonic() value after which no further request is made. A page with a
+    bad certificate is read too: nothing secret is sent to it, and scam pages often have one.
     """
     deadline = time.monotonic() + 30 if deadline is None else deadline
     current_url = url.strip()
     redirects: list[str] = []
+    bad_certificates: list[str] = []
+    unchecked_host = ""  # the host that is read without checking its certificate
     session = make_safe_session()
+
+    def failed(error: str, final_url: str | None = None, status: int | None = None) -> FetchResult:
+        return FetchResult(
+            False, error, final_url, status, "", redirects, bad_certificates=bad_certificates
+        )
 
     try:
         while True:
             parsed = urlsplit(current_url)
             scheme = parsed.scheme.lower()
             if scheme not in ("http", "https"):
-                return FetchResult(
-                    ok=False,
-                    error="invalid-scheme",
-                    final_url=None,
-                    status=None,
-                    html="",
-                    redirects=redirects,
-                )
+                return failed("invalid-scheme")
 
             host = parsed.hostname or ""
             if not host:
-                return FetchResult(
-                    ok=False,
-                    error="empty-host",
-                    final_url=None,
-                    status=None,
-                    html="",
-                    redirects=redirects,
-                )
+                return failed("empty-host")
 
             port = parsed.port or (443 if scheme == "https" else 80)
             if not _allow_private() and port not in ALLOWED_PORTS:
-                return FetchResult(
-                    ok=False,
-                    error="port-not-fetched",
-                    final_url=None,
-                    status=None,
-                    html="",
-                    redirects=redirects,
-                )
+                return failed("port-not-fetched")
 
             # Pre-validate DNS before initiating HTTP request; _new_conn re-validates on connect.
             resolve_public(host, port)
 
+            if not session.verify and host != unchecked_host:
+                session.close()
+                session = make_safe_session()
+
             remaining_s = deadline - time.monotonic()
             if remaining_s <= 0:
-                return FetchResult(False, "timeout", None, None, "", redirects)
+                return failed("timeout")
 
-            resp = session.get(
-                current_url,
-                timeout=min(timeout, remaining_s),
-                allow_redirects=False,
-                stream=True,
-            )
+            try:
+                resp = session.get(
+                    current_url,
+                    timeout=min(timeout, remaining_s),
+                    allow_redirects=False,
+                    stream=True,
+                )
+            except requests.exceptions.SSLError as exc:
+                problem = _find_cause(exc, ssl.SSLCertVerificationError)
+                if problem is None or not session.verify:
+                    raise
+                if _browsers_warn(problem, host, port):
+                    bad_certificates.append(host)
+                unchecked_host = host
+                session.close()
+                session = make_safe_session(verify=False)
+                continue
 
             if resp.status_code in (301, 302, 303, 307, 308) and "location" in resp.headers:
                 next_url = urljoin(current_url, resp.headers["location"])
@@ -319,20 +385,13 @@ def safe_fetch(
                 resp.close()
                 redirects.append(next_url)
                 if len(redirects) > max_redirects:
-                    return FetchResult(
-                        ok=False,
-                        error="too-many-redirects",
-                        final_url=current_url,
-                        status=status_code,
-                        html="",
-                        redirects=redirects,
-                    )
+                    return failed("too-many-redirects", current_url, status_code)
                 current_url = next_url
                 continue
 
             html = ""
+            content_type = resp.headers.get("Content-Type", "")
             try:
-                content_type = resp.headers.get("Content-Type", "")
                 if _should_decode_body(content_type):
                     chunks: list[bytes] = []
                     total = 0
@@ -350,8 +409,7 @@ def safe_fetch(
                             break
                         chunks.append(chunk)
                         total += len(chunk)
-                    encoding = resp.encoding or "utf-8"
-                    html = b"".join(chunks).decode(encoding, errors="replace")
+                    html = _decode(b"".join(chunks), content_type)
             finally:
                 resp.close()
 
@@ -368,45 +426,18 @@ def safe_fetch(
                 status=resp.status_code,
                 html=html,
                 redirects=redirects,
+                content_type=content_type,
+                bad_certificates=bad_certificates,
             )
 
     except UnsafeTarget as exc:
-        return FetchResult(
-            ok=False,
-            error=str(exc),
-            final_url=None,
-            status=None,
-            html="",
-            redirects=redirects,
-        )
-    except requests.exceptions.SSLError as exc:
-        unsafe = _find_unsafe_target(exc)
-        return FetchResult(
-            ok=False,
-            error=str(unsafe) if unsafe else "tls-error",
-            final_url=None,
-            status=None,
-            html="",
-            redirects=redirects,
-        )
-    except requests.exceptions.TooManyRedirects:
-        return FetchResult(
-            ok=False,
-            error="too-many-redirects",
-            final_url=current_url,
-            status=None,
-            html="",
-            redirects=redirects,
-        )
+        return failed(str(exc))
     except (requests.exceptions.RequestException, OSError) as exc:
-        unsafe = _find_unsafe_target(exc)
-        return FetchResult(
-            ok=False,
-            error=str(unsafe) if unsafe else "unreachable",
-            final_url=None,
-            status=None,
-            html="",
-            redirects=redirects,
+        unsafe = _find_cause(exc, UnsafeTarget)
+        if unsafe:
+            return failed(str(unsafe))
+        return failed(
+            "tls-error" if isinstance(exc, requests.exceptions.SSLError) else "unreachable"
         )
     finally:
         session.close()
@@ -436,7 +467,9 @@ def tls_info(host: str, port: int = 443, timeout: float = 5) -> dict:
     result: dict = {
         "reachable": False,
         "verified": False,
+        "invalid": False,  # browsers would show a warning
         "issuer": None,
+        "names": [],  # every address the certificate covers
         "not_before": None,
         "age_days": None,
         "error": None,
@@ -452,14 +485,14 @@ def tls_info(host: str, port: int = 443, timeout: float = 5) -> dict:
         result["error"] = str(exc)
         return result
 
-    ctx = _system_context()
     try:
         with socket.create_connection((ip, port), timeout=timeout) as sock:
-            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+            with _tls_context(True).wrap_socket(sock, server_hostname=host) as ssock:
                 cert = ssock.getpeercert() or {}
                 result["reachable"] = True
                 result["verified"] = True
                 result["issuer"] = _extract_issuer_name(cert)
+                result["names"] = [v for kind, v in cert.get("subjectAltName", ()) if kind == "DNS"]
                 not_before_raw = cert.get("notBefore")
                 if not_before_raw:
                     ts = ssl.cert_time_to_seconds(not_before_raw)
@@ -469,12 +502,10 @@ def tls_info(host: str, port: int = 443, timeout: float = 5) -> dict:
                 return result
     except ssl.SSLCertVerificationError as exc:
         result["error"] = str(exc)
-        unverified_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        unverified_ctx.check_hostname = False
-        unverified_ctx.verify_mode = ssl.CERT_NONE
+        result["invalid"] = _browsers_warn(exc, host, port)
         try:
             with socket.create_connection((ip, port), timeout=timeout) as sock:
-                with unverified_ctx.wrap_socket(sock, server_hostname=host):
+                with _tls_context(False).wrap_socket(sock, server_hostname=host):
                     result["reachable"] = True
                     result["verified"] = False
                     return result

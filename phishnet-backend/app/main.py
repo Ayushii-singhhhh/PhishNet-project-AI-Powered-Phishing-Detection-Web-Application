@@ -61,7 +61,7 @@ _SHARE_IMAGES = {"phishing", "suspicious", "safe"}
 _HINDI_VERDICTS = {
     "phishing": "ठगी का लिंक लगता है",
     "suspicious": "संदिग्ध",
-    "safe": "सुरक्षित लगता है",
+    "safe": "खतरे का कोई बड़ा संकेत नहीं",
     "unreachable": "जाँच नहीं हो पाई",
 }
 

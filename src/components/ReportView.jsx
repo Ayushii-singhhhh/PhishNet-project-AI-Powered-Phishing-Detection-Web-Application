@@ -4,15 +4,18 @@ import { Link, useNavigate } from "react-router-dom";
 import { getProKey } from "../api.js";
 import { t } from "../lib/language.js";
 import {
+  advice,
   age,
   findings,
   goodSigns,
-  isDeadEnd,
+  headline,
+  isKnown,
   judgedSite,
   reasons,
   summary,
   timeAgo,
   topReasons,
+  whyUnseen,
 } from "../lib/plain.js";
 import { copyLink, shareReport, whatsappLink } from "../lib/share.js";
 import Anatomy from "./Anatomy.jsx";
@@ -34,10 +37,12 @@ const LEVELS = ["bad", "warn", "good", "info"];
 function status(report, verdict, why) {
   const risk = t.result.risk(report.risk);
   if (verdict === "unreachable") {
-    const what = isDeadEnd(report) ? t.result.unknownDestination : t.result.noAnswer;
-    return report.risk >= 30 ? `${what} · ${t.result.someSigns}` : what;
+    const what = t.result[whyUnseen(report)];
+    const more = why.some((r) => r.key !== "shortener" && r.key !== "site_suspended");
+    return more ? `${what} · ${t.result.someSigns}` : what;
   }
   if (verdict === "safe") {
+    if (!isKnown(report)) return risk; // the headline says the rest
     return `${why.length > 0 ? t.result.noStrongSigns : t.result.noSigns} · ${risk}`;
   }
   return `${t.verdicts[verdict].label} · ${risk}`;
@@ -101,8 +106,9 @@ function Destination({ report, tone }) {
   );
 }
 
-function WhatToDo({ verdict }) {
-  const steps = t.result.steps[verdict];
+function WhatToDo({ report }) {
+  const verdict = report.verdict?.id;
+  const steps = advice(report);
   if (!steps) return null;
   return (
     <section className="card">
@@ -133,10 +139,11 @@ function WhatToDo({ verdict }) {
   );
 }
 
-function Actions({ report }) {
+function Actions({ report, unseen }) {
   const [copied, setCopied] = useState(false);
   const verdict = report.verdict?.id;
   const saved = report.saved !== false;
+  const mayOpenLater = unseen === "noAnswer" || unseen === "deadEnd";
 
   async function run(action) {
     if (await action(report)) {
@@ -156,7 +163,7 @@ function Actions({ report }) {
         >
           <Icon name="share" size={18} /> {t.result.warnOthers}
         </a>
-      ) : verdict === "unreachable" ? (
+      ) : mayOpenLater ? (
         <Link
           className="btn btn-brand"
           to="/"
@@ -310,7 +317,8 @@ export default function ReportView({ report }) {
   const why = reasons(report);
   const good = goodSigns(report);
   const safe = verdictId === "safe";
-  const actions = <Actions report={report} />;
+  const unseen = verdictId === "unreachable" && whyUnseen(report);
+  const actions = <Actions report={report} unseen={unseen} />;
 
   return (
     <div className="result">
@@ -319,18 +327,18 @@ export default function ReportView({ report }) {
           <span className="verdict-icon">
             <Icon name={verdict.icon} size={26} />
           </span>
-          <h1>{t.verdicts[verdictId].headline}</h1>
+          <h1>{headline(report)}</h1>
           <p className="verdict-status">{status(report, verdictId, why)}</p>
           <p className="verdict-summary">{summary(report)}</p>
           <p className="verdict-note">
             {safe && `${t.result.onlyIfMeant(judgedSite(report))} `}
-            {verdictId === "unreachable" && `${t.result.notCheckedNotSafe} `}
+            {unseen && `${t.result.notCheckedNotSafe} `}
             {t.result.checked(timeAgo(report.created_at))}
           </p>
         </section>
 
         <Destination report={report} tone={verdict.tone} />
-        <WhatToDo verdict={verdictId} />
+        <WhatToDo report={report} />
         {!safe && actions}
       </div>
 
@@ -349,7 +357,12 @@ export default function ReportView({ report }) {
                 <Findings items={topReasons(report)} />
               </>
             )}
-            {why.length === 0 && !safe && <h2>{t.result.whatWeSaw}</h2>}
+            {unseen && good.length > 0 && (
+              <>
+                <h2>{t.result.whatWeSaw}</h2>
+                <Findings items={good} />
+              </>
+            )}
             <details className="fold inner">
               <summary>
                 {t.result.seeAll(all.length)} <Icon name="down" />

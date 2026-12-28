@@ -45,7 +45,9 @@ export default function Anatomy({
       {parsed.sub && (
         <span className="seg sub">
           <span className="seg-text">{parsed.sub}</span>
-          <span className="seg-cap">{subCaption}</span>
+          <span className="seg-cap">
+            {parsed.sub.toLowerCase() === "www." ? t.address.partOfSite : subCaption}
+          </span>
         </span>
       )}
 

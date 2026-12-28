@@ -64,6 +64,19 @@ SHORTENERS: set[str] = {
     "soo.gd",
     "clck.ru",
     "x.co",
+    "dub.sh",
+    "goo.su",
+    "kutt.it",
+    "n9.cl",
+    "qrco.de",
+    "short.gy",
+    "shorturl.asia",
+    "surl.li",
+    "surl.lu",
+    "tiny.one",
+    "tr.ee",
+    "u.to",
+    "urlz.fr",
 }
 
 # The suffix list bundled with tldextract 5.4.0 predates India's bank.in and fin.in, so
@@ -126,6 +139,12 @@ def split_domain(host: str) -> tuple[Any, str, list[str]]:
         lbl for lbl in ext.subdomain.split(".") if lbl and lbl.lower() != "www"
     ]
     return ext, registrable, sub_labels
+
+
+def platform_of(host: str) -> str | None:
+    """Return the platform a host is on (github.io, in.net), if anyone can get a name there."""
+    ext = _EXTRACTOR(host, include_psl_private_domains=True)
+    return ext.suffix if ext.is_private and ext.domain not in ("", "www") else None
 
 
 def _ev(value: int, verified: bool, note: str = "") -> dict[str, Any]:
@@ -231,7 +250,7 @@ def extract(
 
     # 3. Page content
     html = (getattr(fetch, "html", "") or "") if fetch else ""
-    fetch_ok = bool(fetch and getattr(fetch, "ok", False) and html)
+    fetch_ok = bool(fetch and fetch.seen)
     redirects = list(getattr(fetch, "redirects", []) or []) if fetch else []
     has_password_field = bool(_PASSWORD_RE.search(html)) if html else False
 
